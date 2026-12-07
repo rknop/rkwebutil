@@ -12,6 +12,8 @@ Other software used:
 
 * Modified zscale from stsci.numdisplay : https://github.com/spacetelescope/stsci.numdisplay; that has a BSD-like license with Copyright (C) 2005 Association of Universities for Research in Astronomy (AURA)
 
+* rfdc.js : https://github.com/davidmarkclements/rfdc Copyright (C) 2019 by David Mark Clements, under the MIT license.
+
 ---
 
 ## config.py

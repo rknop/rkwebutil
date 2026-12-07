@@ -12,7 +12,7 @@ class ImViewRegionSet {
     {
         let defaults = { "name": null,
                          "stroke": "#008000",
-                         "stroke-width": 2,
+                         "stroke-width": "0.25vb",
                          "fill": "none",
                          "shape": "box",
                          "size": 5,
@@ -373,9 +373,10 @@ class ImView {
                          "zoom_buttons": true,
                          "show_reset_zoom_button": false,
                          "show_copy_zoom_button": false,
+                         "copy_zoom_checked_default": false,
                          "copy_zoom_only_group": true,
-                         "zoombox_color": "#008040",
-                         "zoombox_stroke_width": 2,
+                         "zoombox_color": "#00a080",
+                         "zoombox_stroke_width": "0.25vb",
                          "stretch_widgets": true,
                          "copy_stretch_button": false,
                          "copy_stretch_only_group": true,
@@ -479,6 +480,7 @@ class ImView {
         this.svgstyle = null;
         this.zoomboxstyle = null;
         this.svg = null;
+        this.copy_zoom_checkbox = null;
 
         this.stretchdiv = rkWebUtil.elemaker( "div", this.div,
                                               { "classes": [ this.css_classes.justifycenter,
@@ -520,8 +522,13 @@ class ImView {
             but = rkWebUtil.button( this.zoomdiv, "Zoom Out", function() { self.zoom_out(); } );
             but.classList.add( this.css_classes.marginleftex );
             if ( this.show_copy_zoom_button ) {
-                but = rkWebUtil.button( this.zoomdiv, "Copy Zoom", function() { self.copy_zoom(); } );
-                but.classList.add( this.css_classes.marginleftex );
+                this.copy_zoom_checkbox = rkWebUtil.checkbox( this.zoomdiv,
+                                                              { "text": "Copy Zoom",
+                                                                "change": () => { self.copy_zoom(); }
+                                                              } );
+                if ( this.copy_zoom_checked_default )
+                    this.copy_zoom_checkbox.setAttribute( "checked", 1 );
+                this.copy_zoom_checkbox.classList.add( this.css_classes.marginleftex );
             }
         }
 
@@ -884,7 +891,11 @@ class ImView {
         ImView._default_css_classes_defined = true;
     }
 
-    copy_zoom() {
+    copy_zoom()
+    {
+        if ( ( this.copy_zoom_checkbox == null ) || ( ! this.copy_zoom_checkbox.checked ) )
+            return;
+
         let image = this.current_image;
         if ( image != null ) {
             let group = this.current_group;
@@ -934,6 +945,7 @@ class ImView {
         image.x0 = image.init_x0;
         image.y0 = image.init_y0;
         this.render_image();
+        this.copy_zoom();
     }
 
 
@@ -949,6 +961,7 @@ class ImView {
         image.x0 = ( image.width / 2. ) - ( this.dispwidth / 2. / image.scale );
         image.y0 = ( image.height / 2. ) - ( this.dispheight / 2. / image.scale );
         this.render_image();
+        this.copy_zoom();
     }
 
 
@@ -959,6 +972,7 @@ class ImView {
         image.x0 -= this.dispwidth / 4. / image.scale;
         image.y0 -= this.dispheight / 4. / image.scale;
         this.render_image();
+        this.copy_zoom();
     }
 
 
@@ -969,6 +983,7 @@ class ImView {
         image.y0 += this.dispheight / 4. / image.scale;
         image.scale *= 2.;
         this.render_image();
+        this.copy_zoom();
     }
 
 
@@ -1007,6 +1022,7 @@ class ImView {
         // I haven't figured out ResizeObserver well enough to do the right thing.  So, always render,
         //   even if it turns out it's not necessary.
         this.render_image();
+        this.copy_zoom();
     }
 
     blank_canvas() {
@@ -1419,6 +1435,7 @@ class ImView {
             image.x0 = ctrx - this.dispwidth / 2. / image.scale;
             image.y0 = ctry - this.dispheight / 2. / image.scale;
             this.render_image();
+            this.copy_zoom();
         }
         else {
             let imgx = dispx / image.scale + image.x0;

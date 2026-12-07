@@ -39,7 +39,7 @@ rkWebUtil.elemaker = function( elemtype, parent, inprops={} )
 {
     let props = {};
     if ( typeof inprops === 'string' ) {
-        Object.assign( props, rkWebUtil._elemaker_default_props );
+        props = structuredClone( rkWebUtil._elemaker_default_props );
         props.text = inprops;
     } else {
         rkWebUtil.paramParser( rkWebUtil._elemaker_default_props, inprops, props,
@@ -55,7 +55,7 @@ rkWebUtil.elemaker = function( elemtype, parent, inprops={} )
         for ( let field of Object.keys(props) ) {
             if ( (field == "text") || (field == "svg") ||
                  ( ( (field == "attributes") || (field == "style") )
-                     && (Object.keys(props.attributes).length == 0) ) ||
+                     && (Object.keys(props[field]).length == 0) ) ||
                  ( (field == "classes") && (props.classes.length == 0) )
                ) {
                 continue;
@@ -137,7 +137,7 @@ rkWebUtil.checkbox = function( parent=null, inprops={}, returnlabel=false )
 {
     let props = {};
     if ( typeof inprops === 'string' ) {
-        Object.assign( props, rkWebUtil._elemaker_default_props  );
+        rkWebUtil.paramParser( rkWebUtil._elemaker_default_props, {}, props );
         props.text = inprops;
     } else {
         rkWebUtil.paramParser( rkWebUtil._elemaker_default_props, inprops, props,
@@ -159,7 +159,7 @@ rkWebUtil.checkbox = function( parent=null, inprops={}, returnlabel=false )
         delete props.attributes.type;
         if ( props.attributes.hasOwnProperty("checked" ) ) delete props.attributes.checked;
         let label = rkWebUtil.elemaker( "label", parent, props );
-        if (returnlabel )
+        if ( returnlabel )
             return [ checkbox, label ];
         else
             return checkbox;
@@ -167,6 +167,31 @@ rkWebUtil.checkbox = function( parent=null, inprops={}, returnlabel=false )
     else {
         return rkWebUtil.elemaker( "input", parent, props );
     }
+}
+
+rkWebUtil.select = function( parent=null, options=[], selected=null, change=null, optiontext={} )
+{
+    let select = rkWebUtil.elemaker( "select", parent );
+    if ( change != null ) select.addEventListener( "change", change );
+    let first = true;
+    let firstoption = null;
+    let haveselected = false;
+    for ( let optval of options ) {
+        let text = optiontext.hasOwnProperty(optval) ? optiontext[optval] : optval;
+        let option = rkWebUtil.elemaker( 'option', select, { "text": text, "attributes": { "value": optval } } );
+        if ( first ) {
+            firstoption = option;
+            first = false;
+        }
+        if ( selected == optval ) {
+            option.setAttribute( 'selected', 1 );
+            haveselected = true;
+        }
+    }
+    if ( ! haveselected ) {
+        firstoption.setAttribute( 'selected', 1 );
+    }
+    return select;
 }
 
 // **********************************************************************
@@ -343,12 +368,14 @@ rkWebUtil.EmptiableDiv = class
 {
     constructor( elemtype="div", parent=null, inprops={} )
     {
-        var props = { 'empty': false,
-                      'body': null,
-                      'text': "(Nothing loaded)",
-                      'textclasses': []
-                    };
-        Object.assign( props, inprops );
+        let default_props = structuredClone( rkWebUtil._elemaker_default_props );
+        Object.assign( default_props, { 'empty': false,
+                                        'body': null,
+                                        'text': "(Nothing loaded)",
+                                        'textclasses': []
+                                      } );
+        let props = {};
+        rkWebUtil.paramParser( default_props, inprops, props )
 
         this.defaultbody = props.empty ? null : props.body;
 
@@ -365,13 +392,14 @@ rkWebUtil.EmptiableDiv = class
         this.reset();
     }
 
-    reset( inprops ) {
-        var props = { 'empty': false,
-                      'body': null,
-                      'text': null,
-                      'classes': []
-                    };
-        Object.assign( props, inprops )
+    reset( inprops={} ) {
+        let default_props = { 'empty': false,
+                              'body': null,
+                              'text': null,
+                              'classes': []
+                            };
+        let props = {};
+        rkWebUtil.paramParser( default_props, inprops, props );
 
         rkWebUtil.wipeDiv( this.div );
         if ( ! props.empty ) {
@@ -393,11 +421,12 @@ rkWebUtil.EmptiableDiv = class
 
 rkWebUtil.floatToString = function( f, inparams={} )
 {
-    let params = { 'digits': 4,
-                   'fixedprecision': null,
-                   'expprecision': null,
-                   'nullok': false };
-    Object.assign( params, inparams );
+    let default_params = { 'digits': 4,
+                           'fixedprecision': null,
+                           'expprecision': null,
+                           'nullok': false };
+    let params = {};
+    rkWebUtil.paramParser( default_params, inparams, params );
     let decimals = params['digits'];
     let fixedprecision = params['fixedprecision'];
     let expprecision = params['expprecision'] === null ? decimals : params['expprecision'];
@@ -959,55 +988,136 @@ rkWebUtil.colorIntToCSSColor = function( colint ) {
 }
 
 // **********************************************************************
-
-rkWebUtil.paramParser = function( default_params, params, target, in_parser_params={} )
+// Use this with care outside of rkWebUtil, it's not quite as general
+//   as it tries to look.  (For example, Arrays are shallow copied.)
+    
+rkWebUtil.paramParser = function( default_params={}, params={}, target={}, in_parser_params={} )
 {
-    let default_parser_params = { 'error_if_unknown': true,
-                                  'alert_if_unknown': true,
-                                  'alert_prefix': "Unknown parameters: ",
-                                  'assign_if_unknown': false,
-                                  'assign_only_known': true,
-                                  'recurse': false,
-                                  'recurse_params': null
-                                };
-    let parser_params = {};
-    // Let's skip the opportunity for infinite recursion here
-    Object.assign( parser_params, default_parser_params );
-    Object.assign( parser_params, in_parser_params );
+    // The defaults are what elemaker and related functions all need.
+    let parser_params = { 'error_if_unknown': true,
+                          'alert_if_unknown': true,
+                          'alert_prefix': "Unknown parameters: ",
+                          'assign_only_known': true,
+                          'no_deep_classes': new Set( [ Element, Array ] ),
+                          'recurse_params': {
+                              'error_if_unknown': false,
+                              'alert_if_unknown': false,
+                              'alert_prefix': "Unknown (deep inside) parameters: ",
+                              'assign_only_known': false,
+                          }
+                        };
+    // Ugh.  The fact that I want the option for something different between top
+    //   level and recursed levels makes this all brobdingnagian.
+    let p = parser_params;
+    let i = in_parser_params;
+    if ( i.hasOwnProperty('error_if_unknown') ) p.error_if_unknown = Boolean( i.error_if_unknown );
+    if ( i.hasOwnProperty('alert_if_unknown') ) p.alert_if_unknown = Boolean( i.alert_if_unknown );
+    if ( i.hasOwnProperty('assign_only_known') ) p.assign_only_known = Boolean( i.assign_only_known );
+    if ( i.hasOwnProperty('alert_prefix') ) p.alert_prefix = i.alert_prefix.toString();
+    if ( i.hasOwnProperty('no_deep_classes') )
+        p.no_deep_clases = p.no_deep_classes.union( new Set( i.no_deep_classes ) );
+
     if ( in_parser_params.hasOwnProperty( 'recurse_params' ) ) {
-        parser_params.recurse_params = {};
-        Object.assign( parser_params.recurse_params, in_parser_params.recurse_params );
+        let d = parser_params.recurse_params;
+        let i = in_parser_params.recurse_params;
+        if ( i.hasOwnProperty('error_if_unknown') ) p.error_if_unknown = Boolean( i.error_if_unknown );
+        if ( i.hasOwnProperty('alert_if_unknown') ) p.alert_if_unknown = Boolean( i.alert_if_unknown );
+        if ( i.hasOwnProperty('assign_only_known') ) p.assign_only_known = Boolean( i.assign_only_known );
+        if ( i.hasOwnProperty('alert_prefix') ) p.alert_prefix = i.alert_prefix.toString();
+        p.no_deep_classes = new Set( parser_params.no_deep_classes );
+        if ( i.hasOwnProperty('no_deep_classes') )
+             p.no_deep_classes = p.no_deep_classes.union( new Set( i.no_deep_classes ) );
     }
-    if ( parser_params.recurse_params === null ) parser_params.recurse_params = parser_params;
 
-    if ( parser_params.error_if_unknown || parser_params.alert_if_unknown || ( ! parser_params.assign_if_unknown ) ) {
-        let unknown = [];
-        for ( let kw in params ) if ( ! default_params.hasOwnProperty(kw) ) unknown.push( kw );
-        if ( unknown.length > 0 ) {
-            let errmsg = parser_params.alert_prefix + unknown.toString();
-            if ( parser_params.alert_if_unknown ) window.alert( errmsg );
-            if ( parser_params.error_if_unknown ) throw new Error( errmsg );
-            if ( ! assign_if_unknown ) return;
+    // recurseception.  (Well, only one level.)  (Anyway, isn't "recurceception" a self-redundant word?)
+    //   (And, to hell with deep copies.  Don't need it here.)
+    parser_params.recurse_params.recurse_params = parser_params.recurse_params
+    
+    if ( parser_params.error_if_unknown || parser_params.alert_if_unknown ) {
+        let unknowns = new Array();
+        for ( let par of Object.keys(params) ) {
+            if ( ! default_params.hasOwnProperty( par ) ) unknowns.push( par )
+        }
+        if ( unknowns.length > 0 ) {
+            let msg = parser_params.alert_prefix + unknowns.join(", ");
+            if ( parser_params.alert_if_unknown ) window.alert( msg );
+            if ( parser_params.error_if_unknown ) throw new Error( msg );
+        }
+    }
+    
+    // Ugh.  Special cases.  I probably didn't get all the ones I want.  Can't just use rfdc
+    //   (https://github.com/davidmarkclements/rfdc) because of the whole "only known" business.  Also, rfdc's
+    //   constructorHandlers only match direct classes, not all subclasses, which becomes impractical for
+    //   Element.
+    // This would be easier of javasript just had a dict type and didn't conflate Object and dict.
+    //   (Maybe I could use Map, but that's much less convenient in terms of syntax for passing
+    //    optional parameters to functions.)  (So much to dislike about Javascript.)
+    // ("bedeep" is trying to be a check for a dict).
+    let bedeep = (val) => { if ( val == null ) return false;
+                            if ( typeof(val) != 'object' ) return false;
+                            for ( let cls of parser_params.no_deep_classes )
+                                if ( val instanceof cls ) return false;
+                            return true;
+                          };
+    let staging = {};
+    let allparams = new Set( Object.keys( default_params ) );
+    allparams = allparams.union( new Set( Object.keys( params ) ) );
+    for ( let par of allparams ) {
+        if ( ( params.hasOwnProperty(par) ) && ( default_params.hasOwnProperty(par) ) &&
+             ( bedeep( params[par] ) ) && ( bedeep( default_params[par] ) )
+           ) {
+            staging[par] = {};
+            rkWebUtil.paramParser( default_params[par], params[par], staging[par], parser_params.recurse_params );
+        }
+        else if ( ( params.hasOwnProperty(par) ) && ( params[par] instanceof Array ) ) {
+            if ( default_params.hasOwnProperty(par) || ( ! parser_params.assign_only_known ) ) {
+                staging[par] = [...params[par]];
+            }
+        }
+        else if ( ( params.hasOwnProperty(par) ) && ( bedeep( params[par] ) ) ) {
+            if ( default_params.hasOwnProperty(par) || ( ! parser_params.assign_only_known ) ) {
+                staging[par] = {};
+                // So.... this isn't *really* treating recursion parameters right.  Or is it?
+                // Gah, so hard to think all the way about.
+                let omgsocomplicated = { 'error_if_unknown': false,
+                                         'alert_if_unknown': false,
+                                         'assign_only_known': false,
+                                         'recurse_params': {
+                                             'error_if_unknown': false,
+                                             'alert_if_unknown': false,
+                                             'assign_only_known': false
+                                         }
+                                       };
+                rkWebUtil.paramParser( params[par], {}, staging[par], omgsocomplicated );
+            }
+        }
+        else if ( ( params.hasOwnProperty(par) ) ) {
+            staging[par] = params[par];
+        }
+        else if ( default_params[par] instanceof Array ) {
+            staging[par] = [...default_params[par]];
+        }
+        else if ( bedeep( default_params[par] ) ) {
+            staging[par] = {};
+            let omgsocomplicated = { 'error_if_unknown': false,
+                                     'alert_if_unknown': false,
+                                     'assign_only_known': false,
+                                     'recurse_params': {
+                                         'error_if_unknown': false,
+                                         'alert_if_unknown': false,
+                                         'assign_only_known': false
+                                     }
+                                   };
+            rkWebUtil.paramParser( default_params[par], {}, staging[par], omgsocomplicated );
+        }
+        else {
+            // Pretty sure logically this is all that's left
+            staging[par] = default_params[par];
         }
     }
 
-    let assigner = (par) => {
-        if ( parser_params.recurse && params.hasOwnProperty(par) && default_params.hasOwnProperty(par) &&
-             ( typeof params[par] === 'object' ) && ( typeof default_params[par] === 'object' ) &&
-             ( ! Array.isArray( params[par] ) ) && ( ! Array.isArray( default_params[par] ) )  &&
-             ( params[par] !== null ) && ( default_params[par] !== null ) ) {
-            let subtarget = {};
-            rkWebUtil.paramParser( default_params[par], params[par], subtarget, parser_params.recurse_params );
-            target[par] = subtarget;
-        }
-        else if ( params.hasOwnProperty( par ) ) target[par] = params[par];
-        else target[par] = default_params[par];
-    };
-
-    // not using Object.assign here because I haven't figured out a quick way to just assign
-    //   a subset of properties without a for loop
-    if ( parser_params.assign_only_known ) for ( let kw in default_params ) assigner( kw );
-    else for ( let kw in params ) assigner( kw );
+    // Since we've done all the deep copies we need to do already, we can just Object.assign
+    Object.assign( target, staging );
 };
 
 
@@ -1111,7 +1221,7 @@ rkWebUtil.SortableTable = class
     {
         let self = this;
 
-        var props = { 'dictoflists': true,
+        let props = { 'dictoflists': true,
                       'hdrs': {},
                       'nosortfields': [],
                       'initsort': [],
@@ -1122,7 +1232,10 @@ rkWebUtil.SortableTable = class
                       'colorlength': 3,
                       'headercallback': null,
                     }
-        Object.assign( props, inprops )
+        // Using just Object.assign here because, I THINK, in this case
+        //   we want to keep all the references and not do deep copies.
+        // (We do some copies of arrays below anyway.)
+        Object.assign( props, inprops );
 
         if ( data == null ) {
             alert( "SortableTable: data cannot be null" );
@@ -1489,67 +1602,98 @@ rkWebUtil.Connector = class
     }
 
     // This next function is probably how I should have done it all along instead of all the stuff above
-    httpPromise( appcommand, json=null, retjson=true ) {
+    //
+    // Call this, get back a promise.
+    //   The second argument is an object that will be json-encoded and sent as POST data if not null.
+    //   The third argument indicates that a json response is expected, and defaults to true.
+    //   If the fourth argument is true, then there will be an window.alert on any error.
+    // Call the then method of the promise with two arguments.
+    //   The first argument of then is a callback called on successful return.  That callback itself
+    //     takes a single argument, an object parsed from the returned json if retjson is true,
+    //     otherwise the response object (whatever it is).
+    //   The second argument of then is a callback called on an error or error response.  The error
+    //     callback takes a single argument, which will an object with, at least, properties error, url,
+    //     status, and text.
+    //   If you don't give the second argument to then, the user will get an "unhandled reject" alert or something
+    //     if there is an error.
+    httpPromise( appcommand, json=null, retjson=true, alertonerror=false )
+    {
         return new Promise( (resolve, reject) => {
             let req = new XMLHttpRequest();
-            if ( ( this.app.substring( this.app.length -1 ) == '/' ) && ( appcommand.substring( 0 , 1 ) == '/' ) )
+            if ( appcommand.substring(0, 1) == '/' )
                 appcommand = appcommand.substring( 1 );
-            req.open( "POST", this.app + appcommand );
+            let slash = ( this.app.substring( this.app.length - 1 ) == '/' ) ? "" : "/";
+            req.open( "POST", this.app + slash + appcommand );
             req.onload = (e) => {
-                let contype = req.getResponseHeader( "Content-Type" );
                 if ( req.status != 200 ) {
                     let rval = { "error": "Bad return status",
                                  "url": appcommand,
-                                 "status": req.status }
+                                 "status": req.status,
+                                 "text": ""
+                               }
+                    let alerttext = "Got error return status " + req.status;
                     if ( ( req.responseType == "text" ) || ( req.responseType == "" ) ) {
                         rval["text"] = req.responseText;
-                        if ( req.responseText.length < 256 ) {
-                            window.alert( "Got error return status " + req.status + ": " + req.responseText );
-                        } else {
-                            window.alert( "Got error return status " + req.status );
-                        }
+                        alerttext += ": " + req.responseText;
                     }
+                    if ( alertonerror ) window.alert( alerttext );
+                    console.log( alerttext );
                     reject( rval  );
-                    return;
                 }
-                if ( retjson ) {
+                else if ( retjson ) {
+                    let contype = req.getResponseHeader( "Content-Type" );
                     if ( contype.substring( 0, 16 ) != "application/json" ) {
-                        window.alert( "Error, got back " + contype + ", expected application/json" );
-                        let rval= { "error": "Not json",
-                                    "url": appcommand,
-                                    "Content-Type": contype
-                                  }
-                        if ( ( req.responseType == "text" ) || ( req.responseType == "" ) ) {
-                            rval["text"] = req.responseText;
-                        }
-                        reject( rval );
-                        return;
-                    }
-                    try {
-                        var statedata = JSON.parse( req.responseText );
-                    } catch ( err ) {
-                        window.alert( "Error parsing JSON! (" + err + ")" );
-                        console.trace();
-                        console.log( req.responseText );
-                        reject( { "error": "Error parsing JSON! (" + err + ")",
+                        alerttext = "Error, got back " + contype + ", expected application/json";
+                        if ( alertonerror ) window.alert( alerttext );
+                        console.log( alerttext );
+                        reject( { "error": "Not json",
                                   "url": appcommand,
-                                  "text": req.responseText
+                                  "status": req.status,
+                                  "text": ( ( ( req.responseType == "text" ) || ( req.responseType == "" ) )
+                                            ? req.responseText : "" )
                                 } );
-                        return;
                     }
-                    if ( statedata.hasOwnProperty( "error" ) ) {
-                        reject( statedata );
-                        return;
+                    else {
+                        try {
+                            let statedata = JSON.parse( req.responseText );
+                            if ( statedata.hasOwnProperty( "error" ) ) {
+                                if ( ! statedata.hasOwnProperty("url") )
+                                    statedata.url = appcommand;
+                                if ( ! statedata.hasOwnProperty("status") )
+                                    statedata.status = req.status;
+                                if ( ! statedata.hasOwnProperty( "text" ) ) {
+                                    if ( ( req.resposeType == "text" ) || ( req.reqponseType == "" ) ) {
+                                        statedata.text = req.responseText;
+                                    } else {
+                                        statedata.text = "";
+                                    }
+                                }
+                                reject( statedata );
+                                return;
+                            }
+                            resolve( statedata );
+                        } catch ( err ) {
+                            window.alert( "Error parsing JSON! (" + err + ")" );
+                            console.trace();
+                            console.log( req.responseText );
+                            reject( { "error": "Error parsing JSON! (" + err + ")",
+                                      "url": appcommand,
+                                      "status": req.status,
+                                      "text": req.responseText
+                                    } );
+                        }
                     }
-                    resolve( statedata );
-                } else {
+                }
+                else {
                     resolve( req.response );
                 };
             };
             req.onerror = (e) => {
                 reject( { "error": "HTTP status: " + req.status,
                           "url": appcommand,
-                          "status": req.status
+                          "status": req.status,
+                          "text": ( ( ( req.responseType == "text" ) || ( req.responseType == "" ) )
+                                    ? req.responseText : "" )
                         } );
             };
             if ( ! retjson ) req.responseType = 'arraybuffer';
@@ -1562,6 +1706,15 @@ rkWebUtil.Connector = class
         } );
     }
 
+    // A version of httpPromise that lets you pass your two then callbacks all in one go.
+    // alertonerror defaults to true if reject is null, otherwise false.
+    httpPromise2( appcommand, json=null, accept=null, reject=null, retjson=true, alertonerror=undefined )
+    {
+        alertonerror = ( alertonerror === undefined ) ? ( reject == null ) : alertonerror;
+        accept = ( accept == null ) ? (e)=>{} : accept;
+        reject = ( reject == null ) ? (e)=>{} : reject;
+        return this.httpPromise( appcommand, json, retjson, alertonerror ).then( accept, reject );
+    }
 }
 
 
@@ -1687,7 +1840,7 @@ rkWebUtil.Tabbed = function( parentdiv, params ) {
     this.tabcontentdivcss = [ 'tabcontentdiv' ];
     this.buttonboxdivcss = [ 'buttonboxdiv' ];
     this.buttonelem = 'h3';
-    Object.assign( this, params );
+    Object.assign( this, structuredClone( params ) );
 
     this.selltab = null;
     this.tabs = [];
