@@ -1476,7 +1476,7 @@ class ImView {
 
     static float_to_byte( f, min, max, nanvalue=0 )
     {
-        if ( isNaN(f) ) return nanvalue;
+        if ( ( f === null ) || isNaN(f) ) return nanvalue;
         else if ( f <= min ) return 0;
         else if ( f >= max ) return 255;
         else return Math.round( ( f - min ) * 255 / ( max - min ) );
