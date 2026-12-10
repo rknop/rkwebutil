@@ -380,9 +380,10 @@ rkWebUtil.EmptiableDiv = class
         this.defaultbody = props.empty ? null : props.body;
 
         if ( ( ! props.empty ) && ( this.defaultbody == null ) ) {
-            this.defaultbody = new rkWebUtil.elemaker( "p", null, { "text": props.text,
-                                                                    "classes": props.textclasses } );
+            this.defaultbody = rkWebUtil.elemaker( "p", null, { "text": props.text,
+                                                                "classes": props.textclasses } );
         }
+        this.textclasses = props.textclasses;
         delete props.empty;
         delete props.body;
         delete props.text;
@@ -396,10 +397,12 @@ rkWebUtil.EmptiableDiv = class
         let default_props = { 'empty': false,
                               'body': null,
                               'text': null,
-                              'classes': []
+                              'classes': null,
+                              'textclasses': this.textclasses
                             };
         let props = {};
         rkWebUtil.paramParser( default_props, inprops, props );
+        props.classes = ( props.classes === null ) ? props.textclasses : props.classes;
 
         rkWebUtil.wipeDiv( this.div );
         if ( ! props.empty ) {
