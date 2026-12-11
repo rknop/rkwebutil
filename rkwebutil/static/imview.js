@@ -101,6 +101,8 @@ class ImViewGroup {
         this.x0 = null;
         this.y0 = null;
         this.scale = null;
+        this.min = null;
+        this.max = null;
     }
 
     get current_image() {
@@ -137,6 +139,7 @@ class ImViewGroup {
         if ( this.images.hasOwnProperty( image.name ) ) {
             throw new Error( "Error, group " + this.name + " already has an image with name " + image.name );
         }
+        image.group = this;
         this.images[ image.name ] = image;
         return image.name;
     }
@@ -358,6 +361,8 @@ class ImView {
         let self = this;
         let hbox, vbox, but;
 
+        this._little_endian = ImView.is_little_endian();
+
         let defaults = { "parent_div": null,
                          "name": null,
                          "show_image_name": false,
@@ -378,7 +383,8 @@ class ImView {
                          "zoombox_color": "#00a080",
                          "zoombox_stroke_width": "0.25vb",
                          "stretch_widgets": true,
-                         "copy_stretch_button": false,
+                         "show_copy_stretch_button": false,
+                         "copy_stretch_checked_default": false,
                          "copy_stretch_only_group": true,
                          "imview_div_id": "",
                          "imview_id": "",
@@ -481,18 +487,20 @@ class ImView {
         this.zoomboxstyle = null;
         this.svg = null;
         this.copy_zoom_checkbox = null;
+        this.copy_stretch_checkbox = null;
 
         this.stretchdiv = rkWebUtil.elemaker( "div", this.div,
                                               { "classes": [ this.css_classes.justifycenter,
                                                              this.css_classes.hbox ] } );
         if ( this.stretch_widgets ) {
+            rkWebUtil.elemaker( "span", this.stretchdiv, { "text": "zmin:", "classes": [ 'bold' ] } );
             this.minwidget = rkWebUtil.elemaker( "input", this.stretchdiv,
-                                                 { "attributes": { "value": "", "size": 10 },
+                                                 { "attributes": { "value": "", "size": 7 },
                                                    "change": function() { self.set_stretch_and_render(); },
                                                    "classes": [ this.css_classes.stretchinputwid ] } );
-            rkWebUtil.elemaker( "span", this.stretchdiv, { "text": "  max:", "classes": [ 'bold' ] } );
+            rkWebUtil.elemaker( "span", this.stretchdiv, { "text": "  zmax:", "classes": [ 'bold' ] } );
             this.maxwidget = rkWebUtil.elemaker( "input", this.stretchdiv,
-                                                 { "attributes": { "value": "", "size": 10 },
+                                                 { "attributes": { "value": "", "size": 7 },
                                                    "change": function() { self.set_stretch_and_render(); },
                                                    "classes": [ this.css_classes.stretchinputwid ] } );
             let but = rkWebUtil.button( this.stretchdiv, "Redraw", function() { self.set_stretch_and_render(); } );
@@ -501,8 +509,13 @@ class ImView {
             but.classList.add( this.css_classes.marginleftex );
             but = rkWebUtil.button( this.stretchdiv, "ZScale", function() { self.zscale_stretch(); } );
             but.classList.add( this.css_classes.marginleftex );
-            if ( this.copy_stretch_button ) {
-                but = rkWebUtil.button( this.stretchdiv, "Copy Stretch", function() { self.copy_stretch(); } );
+            if ( this.show_copy_stretch_button ) {
+                this.copy_stretch_checkbox = rkWebUtil.checkbox( this.stretchdiv,
+                                                                 { "text": "Copy Stretch",
+                                                                   "change": () => { self.copy_stretch(); }
+                                                                 } );
+                if ( this.copy_stretch_checked_default )
+                    this.copy_stretch_checkbox.setAttribute( "checked", 1 );
                 but.classList.add( this.css_classes.marginleftex );
             }
         }
@@ -710,8 +723,12 @@ class ImView {
             if ( this.stretch_widgets ) {
                 // This will also happen in a redraw call, so often this is redundant,
                 //   but it's not *in principle* redundant.
-                this.minwidget.value = ( image === null ) ? "" : this.groups[group].current_image.min;
-                this.maxwidget.value = ( image === null ) ? "" : this.groups[group].current_image.max;
+                this.minwidget.value = ( ( image === null ) ? "" :
+                                         rkWebUtil.floatToString( this.groups[group].current_image.min,
+                                                                  { "nullok": true } ) );
+                this.maxwidget.value = ( ( image === null ) ? "" :
+                                         rkWebUtil.floatToString( this.groups[group].current_image.max,
+                                                                  { "nullok": true } ) );
             }
             if ( ( oldgroup === null ) || ( oldgroup.name != group ) ) {
                 if ( ( ! nocallbacks ) && ( this.group_change_callback !== null ) )
@@ -760,7 +777,7 @@ class ImView {
             }
         }
 
-        if ( make_current ) this.set_current_group( group.name );
+        if ( make_current || ( this._current_group === null ) ) this.set_current_group( group.name );
 
         return group;
     }
@@ -891,6 +908,32 @@ class ImView {
         ImView._default_css_classes_defined = true;
     }
 
+    copy_stretch()
+    {
+        if ( ( this.copy_stretch_checkbox === null ) || ( ! this.copy_stretch_checkbox.checked ) )
+            return
+
+        let image = this.current_image;
+        if ( image !== null ) {
+            let group = this.current_group;
+            group.min = image.min;
+            group.max = image.max;
+            if ( this.copy_stretch_only_group ) {
+                for ( let otherim of Object.values( group.images ) ) {
+                    otherim.min = image.min;
+                    otherim.max = image.max;
+                }
+            } else {
+                for ( let othergroup of Object.values( this.groups ) ) {
+                    for ( let otherim of Object.values( othergroup.images ) ) {
+                        otherim.min = image.min;
+                        otherim.max = image.max;
+                    }
+                }
+            }
+        }
+    }
+
     copy_zoom()
     {
         if ( ( this.copy_zoom_checkbox == null ) || ( ! this.copy_zoom_checkbox.checked ) )
@@ -926,6 +969,7 @@ class ImView {
         image.min = image.init_min;
         image.max = image.init_max;
         this.render_image();
+        this.copy_stretch();
     }
 
 
@@ -935,6 +979,7 @@ class ImView {
         image.min = image.zmin;
         image.max = image.zmax;
         this.render_image();
+        this.copy_stretch();
     }
 
 
@@ -993,6 +1038,7 @@ class ImView {
         image.min = parseFloat( this.minwidget.value );
         image.max = parseFloat( this.maxwidget.value );
         this.render_image();
+        this.copy_stretch();
     }
 
     resized( wids ) {
@@ -1190,6 +1236,7 @@ class ImView {
 
         if ( image.x0 == null ) {
             imginit( image, this );
+            this.copy_zoom();
         }
         else if ( resized ) {
             if ( this.last_dispwidth === null ) {
@@ -1238,23 +1285,26 @@ class ImView {
             image.max = tmp;
         }
         if ( this.stretch_widgets ) {
-            this.minwidget.value = image.min;
-            this.maxwidget.value = image.max;
+            // Really, we shouldn't need nullok: true here, but I needed it at one point
+            //   when I was debugging and then never took it out.  Whatevs.
+            this.minwidget.value = rkWebUtil.floatToString( image.min, { "nullok": true } );
+            this.maxwidget.value = rkWebUtil.floatToString( image.max, { "nullok": true } );
         }
 
         let ctx = this.canvas.getContext( "2d", { 'alpha': false } );
         let imagedata = ctx.createImageData( this.dispwidth, this.dispheight );
+        let imagedata32 = new Uint32Array( imagedata.data.buffer );
 
         // Does javascript have vectorized stuff to make this faster?
         // Note : remember that astronomical images have (0, 0) at the lower-left,
         //   but browsers think (0, 0) is the upper-left.
         for( let dispy = 0 ; dispy < this.dispheight ; ++dispy ) {
-            let off = dispy * this.dispwidth * 4;
+            let off = dispy * this.dispwidth;
             let imgy = Math.round( ( this.dispheight - dispy ) / image.scale + image.y0 );
             let yoffedge = ( imgy < 0 ) || ( imgy >= image.height );
             let lastimgx = -1e32;
             let bval = 0;
-            for ( let dispx = 0 ; dispx < this.dispwidth ; ++dispx ) {
+            for ( let dispx = 0 ; dispx < this.dispwidth ; ++dispx, ++off ) {
                 let imgx = 0;
                 let offedge = yoffedge;
                 if ( ! offedge ) {
@@ -1270,12 +1320,13 @@ class ImView {
                         bval = ImView.float_to_byte( val, image.min, image.max, 0 );
                     }
                 }
-                imagedata.data[ off     ] = bval;
-                imagedata.data[ off + 1 ] = bval;
-                imagedata.data[ off + 2 ] = bval;
-                imagedata.data[ off + 3 ] = 255;
+                let rgb = ( bval << 16 ) | ( bval << 8 ) | bval;
+                if ( this._little_endian )
+                    imagedata32[off] = 0xff000000 | rgb;
+                else
+                    imagedata32[off] = ( rgb << 8 ) | 0x000000ff;
+
                 lastimgx = imgx;
-                off += 4;
             }
         }
 
@@ -1459,6 +1510,7 @@ class ImView {
                 image.x0 = iimgx - this.dispwidth / 2. / image.scale;
                 image.y0 = iimgy - this.dispheight / 2. / image.scale;
                 this.render_image();
+                this.copy_zoom();
             }
 
             // External callback
