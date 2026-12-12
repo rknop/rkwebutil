@@ -1,9 +1,10 @@
 import re
+import time
 import datetime
 import dateutil
+import random
 import pytz
 import uuid
-
 
 # ======================================================================
 
@@ -146,3 +147,97 @@ def asDateTime( string, defaultutc=False ):
         return dateval
     except Exception:
         raise ErrorMsg( f'Error, {string} is not a valid date and time.' )
+
+
+# ======================================================================
+# Origially written for SeeChange
+#     https://github.com/c3-time-domain/SeeChange/
+# under the LBL BSD variant license.
+
+_rkwebutil_retry_with_sleep_logger = None
+
+def retry_with_sleep( func, sleepmin=0.1, sleept=0.5, sleepfac=2, sleepfuzz=0.1, sleepmax=32,
+                      failmessage="to do the thing", exception_on_fail=True, retval_on_fail=None, randseed=None,
+                      check_result=None, return_attr=None, good_returns=None, bad_returns=None,
+                      badreturn_handler=None, accept_exceptions=Exception, logger=None, set_default_logger=True ):
+    global _rkwebutil_retry_with_sleep_logger
+
+    if logger is None:
+        if _rkwebutil_retry_with_sleep_logger is None:
+            from rkwebutil.rklogger import rkLogger
+            _rkwebutil_retry_with_sleep_logger = rkLogger
+        logger = _rkwebutil_retry_with_sleep_logger
+    elif set_default_logger:
+        _rkwebutil_retry_with_sleep_logger = logger
+        
+    if not ( ( isinstance(accept_exceptions, type) and issubclass(accept_exceptions, Exception) ) or
+             ( isinstance(accept_exceptions, tuple) and
+               all( isinstance(i, type) and issubclass(i, Exception) for i in accept_exceptions ) )
+            ):
+        raise TypeError( "accept_exceptions must be a subclass of Exception, or a tuple of same" )
+
+    failedatleastonce = False
+    succeeded = False
+    done = False
+    t0 = time.monotonic()
+    tries = 0
+    while not done:
+        try:
+            tries += 1
+            result = func()
+
+            if check_result is not None:
+                if not check_result( result ):
+                    raise ValueError( "Unacceptable result.")
+
+            if ( good_returns is not None ) or ( bad_returns is not None ):
+                retval = result if return_attr is None else getattr( result, return_attr )
+                try:
+                    sretval = str(retval)
+                except Exception:
+                    sretval = ""
+                if good_returns is not None:
+                    if retval in good_returns:
+                        done = True
+                        succeeded = True
+                    else:
+                        if badreturn_handler is not None:
+                            badreturn_handler( retval )
+                        raise ValueError( f"Got return {f'\"{sretval}\", which' if len(sretval) > 0 else 'that'} "
+                                          f"is not good" )
+                elif retval in bad_returns:
+                    if badreturn_handler is not None:
+                        badreturn_handler( retval )
+                    raise ValueError( f"Got bad return {sretval}" )
+
+            else:
+                done = True
+                succeeded = True
+
+            t1 = time.monotonic()
+
+        except accept_exceptions as ex:
+            t1 = time.monotonic()
+            failedatleastonce = True
+            if sleept > sleepmax:
+                rkLogger.error( f"Repeated failures {failmessage} after {t1-t0:.2f}s and {tries} tries, giving up.  "
+                                f"Last exception: {ex}" )
+                done = True
+            else:
+                actualsleept = max( sleepmin, random.normal( sleept, sleepfuzz * sleept) )
+                rkLogger.warning( f"Failed {failmessage} after {tries} tries, "
+                                  f"will sleep {actualsleept:.2f}s (nominally {sleept:.2f}s) and try again.  "
+                                  f"Exception: {ex}" )
+                time.sleep( actualsleept )
+                sleept *= sleepfac
+
+    if succeeded:
+        if failedatleastonce:
+            rkLogger.info( f"Succeeded {failmessage} after {t1-t0:.2f}s and {tries} tries." )
+        return result
+
+    else:
+        if exception_on_fail:
+            raise RuntimeError( f"Failed {failmessage} after {t1-t0:.2f}s and {tries} tries." )
+        else:
+            return retval_on_fail
