@@ -5,12 +5,44 @@ import dateutil
 import random
 import pytz
 import uuid
+import collections.abc
+
 
 # ======================================================================
 
 class ErrorMsg( Exception ):
     def __init__( self, text="error" ):
         self.text = text
+
+
+# ======================================================================
+
+class classproperty:
+    def __init__( self, func ):
+        self.fget = func
+
+    def __get__( self, instance, owner=None ):
+        return self.fget( owner )
+
+
+class cached_classproperty:
+    def __init__( self, func ):
+        self.fget = func
+        self.cache = {}
+
+    def __get__( self, instance, owner=None ):
+        if owner is None:
+            owner = type(instance)
+        if owner not in self.cache:
+            self.cache[ owner ] = self.fget( owner )
+        return self.cache[ owner ]
+
+
+# ======================================================================
+    
+def isseq(x):
+    return ( isinstance(x, collections.abc.Sequence) and
+             ( not isinstance(x, (str, bytes, bytearray)) ) )
 
 
 # ======================================================================
