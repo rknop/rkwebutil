@@ -7,6 +7,8 @@ import pytz
 import uuid
 import collections.abc
 
+import numpy
+
 
 # ======================================================================
 
@@ -39,10 +41,13 @@ class cached_classproperty:
 
 
 # ======================================================================
-    
+
 def isseq(x):
-    return ( isinstance(x, collections.abc.Sequence) and
-             ( not isinstance(x, (str, bytes, bytearray)) ) )
+    return ( ( isinstance(x, collections.abc.Sequence) and
+               ( not isinstance(x, (str, bytes, bytearray)) ) )
+             or
+             ( isinstance(x, numpy.ndarray) and x.ndim > 0 )
+            )
 
 
 # ======================================================================
@@ -188,6 +193,7 @@ def asDateTime( string, defaultutc=False ):
 
 _rkwebutil_retry_with_sleep_logger = None
 
+
 def retry_with_sleep( func, sleepmin=0.1, sleept=0.5, sleepfac=2, sleepfuzz=0.1, sleepmax=32,
                       failmessage="to do the thing", exception_on_fail=True, retval_on_fail=None, randseed=None,
                       check_result=None, return_attr=None, good_returns=None, bad_returns=None,
@@ -201,7 +207,7 @@ def retry_with_sleep( func, sleepmin=0.1, sleept=0.5, sleepfac=2, sleepfuzz=0.1,
         logger = _rkwebutil_retry_with_sleep_logger
     elif set_default_logger:
         _rkwebutil_retry_with_sleep_logger = logger
-        
+
     if not ( ( isinstance(accept_exceptions, type) and issubclass(accept_exceptions, Exception) ) or
              ( isinstance(accept_exceptions, tuple) and
                all( isinstance(i, type) and issubclass(i, Exception) for i in accept_exceptions ) )
@@ -235,8 +241,8 @@ def retry_with_sleep( func, sleepmin=0.1, sleept=0.5, sleepfac=2, sleepfuzz=0.1,
                     else:
                         if badreturn_handler is not None:
                             badreturn_handler( retval )
-                        raise ValueError( f"Got return {f'\"{sretval}\", which' if len(sretval) > 0 else 'that'} "
-                                          f"is not good" )
+                        desc = f'"{sretval}", which' if len(sretval) > 0 else 'that'
+                        raise ValueError( f"Got return {desc} is not good" )
                 elif retval in bad_returns:
                     if badreturn_handler is not None:
                         badreturn_handler( retval )

@@ -14,6 +14,7 @@ import pytest
 import pathlib
 
 import psycopg
+import psycopg.rows
 
 from selenium.common.exceptions import NoSuchElementException
 import selenium.webdriver
@@ -276,7 +277,7 @@ class AuthTestBase:
     def test_reset_email( self, browser, password_reset_link, database ):
         match = re.search( rf'^{self.url}auth/resetpassword\?uuid=([0-9a-f\-]+)$', password_reset_link )
         assert match is not None
-        cursor = database.cursor()
+        cursor = database.cursor( row_factory=psycopg.rows.dict_row )
         cursor.execute( "SELECT l.id FROM passwordlink l INNER JOIN authuser a ON l.userid=a.id "
                         "WHERE a.username='browser_test' ORDER BY expires DESC" )
         rows = cursor.fetchall()
@@ -285,7 +286,7 @@ class AuthTestBase:
         assert rows[0]['id'] == uuid.UUID( match.group(1) )
 
     def test_reset_password( self, browser, reset_password, database ):
-        cursor = database.cursor()
+        cursor = database.cursor( row_factory=psycopg.rows.dict_row )
         cursor.execute( "SELECT * FROM authuser WHERE username='browser_test'" )
         rows = cursor.fetchall()
         assert len(rows) == 1
@@ -324,7 +325,7 @@ class rkAuthClientTestBase:
     url = None
 
     @pytest.fixture
-    def user( self ):
+    def user( self, dbparams ):
         pubkey = '''-----BEGIN PUBLIC KEY-----
 MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEArBn0QI7Z2utOz9VFCoAL
 +lWSeuxOprDba7O/7EBxbPev/MsayA+MB+ILGo2UycGHs9TPBWihC9ACWPLG0tJt
@@ -346,8 +347,7 @@ nRVct/brmHSH0KXam2bLZFECAwEAAQ==
                   }
         _id = uuid.uuid4()
 
-        conn = psycopg.connect( host='postgres', port=5432, dbname='test_rkwebutil',
-                                user='postgres', password='fragile' )
+        conn = psycopg.connect( **dbparams )
         cursor = conn.cursor()
         cursor.execute( "INSERT INTO authuser( id, username, displayname, email, pubkey, privkey ) "
                         "VALUES (%(id)s, %(username)s, %(displayname)s, %(email)s, %(pubkey)s, %(privkey)s)",
@@ -363,8 +363,7 @@ nRVct/brmHSH0KXam2bLZFECAwEAAQ==
 
         yield True
 
-        conn = psycopg.connect( host='postgres', port=5432, dbname='test_rkwebutil',
-                                user='postgres', password='fragile' )
+        conn = psycopg.connect( **dbparams )
         cursor = conn.cursor()
         cursor.execute( "DELETE FROM authuser WHERE id=%(id)s", { 'id': str(_id) } )
         conn.commit()

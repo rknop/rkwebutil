@@ -23,7 +23,7 @@ class rkLogger:
     Origially written for SeeChange
       https://github.com/c3-time-domain/SeeChange/
     under the LBL BSD variant license.
-    
+
     Normal use: just call one of
 
        rkLogger.exception( message )

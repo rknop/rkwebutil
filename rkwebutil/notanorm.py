@@ -1,7 +1,14 @@
+import collections.abc
 import functools
+import hashlib
+import io
+import logging
+import os
 import pathlib
 import re
+import subprocess
 import textwrap
+import time
 import unicodedata
 import uuid
 
@@ -13,6 +20,7 @@ from psycopg import sql
 
 from rkwebutil.rklogger import rkLogger
 from rkwebutil.rkwebutil import retry_with_sleep, isseq, cached_classproperty
+
 
 # ======================================================================
 # Originally written for SeeChange https://github.com/c3-time-domain/SeeChange
@@ -80,8 +88,8 @@ class PGDB:
     def set_connection_info( host=None, port=5432, dbname=None, user=None,
                              password=None, password_file=None, client_encoding='UTF8' ):
         if any( x is None for x in (host, port, dbname, user, client_encoding) ):
-            raise ValueError( "Must specify all of host, dbname, user" )
-                
+            raise ValueError( "Must specify all of host, dbname, user; port and client_encoding can't be None" )
+
         PGDB._params['host'] = host
         PGDB._params['port'] = port
         PGDB._params['dbname'] = dbname
@@ -94,8 +102,8 @@ class PGDB:
                 PGDB._params['password'] = ifp.readline().strip()
         else:
             raise ValueError( "Must give either password or password_file" )
-        
-    
+
+
     def __init__( self, con=None, dictcursor=False,
                   sleept=None, sleepmin=None, sleepfac=None, sleepfuzz=None, sleepmax=None,
                   echoqueries=None, alwaysexplain=None, alwaysanalyze=None,
@@ -122,7 +130,7 @@ class PGDB:
         psycopg.Connection or a psycopg.Cursor.  The passed connection
         will be wrapped by this PGDB, and will *not* be closed when the
         with block (as whoever opened it and started this with block
-        will still be expecting it to be there).  If oldconnectoin is
+        will still be expecting it to be there).  If oldconnection is
         None, then a new connection is made, and closed when the with
         block ends.
 
@@ -132,7 +140,7 @@ class PGDB:
         being too many connections to the database.  (If everybody is
         obeying the request to not hold database connections open too
         long.)  If you don't want it to do this, pass the optional
-        parameter maxsleep=0. to the constructor.
+        parameter sleepmax=0. to the constructor.
 
         Parameters
         ----------
@@ -147,7 +155,7 @@ class PGDB:
 
           dictcursor : bool, default False
             If True, then the cursor uses psycopg.rows.dict_row as its
-            row factory.  execite() will return a list of dictionaries,
+            row factory.  execute() will return a list of dictionaries,
             with each element of the list being one row of the result.
             If False, then execute returns two lists: a list of tuples
             (the rows) and a list of strings (the column names).
@@ -169,11 +177,18 @@ class PGDB:
                 self.echoqueries = con.echoqueries
                 self.alwaysexplain = con.alwaysexplain
                 self.alwaysanalyze = con.alwaysanalyze
+                self.params = con.params.copy()
                 made_a_new_PGDB = False
-            elif isinstance( con, psycopg.Connection ):
-                self.con = con
-            elif isinstance( con, psycopg.Cursor ):
-                self.con = con.connection
+            elif isinstance( con, ( psycopg.Connection, psycopg.Cursor ) ):
+                self.con = con if isinstance( con, psycopg.Connection ) else con.connection
+                info = self.con.info
+                self.params = { 'host': info.host,
+                                'port': info.port,
+                                'dbname': info.dbname,
+                                'user': info.user,
+                                'password': info.password,
+                                'client_encoding': info.parameter_status( 'client_encoding' )
+                               }
             else:
                 raise TypeError( f"con must be None, a PGDB, a psycopg.Connection, or a psycopg.Cursor, "
                                  f"not a {type(con)}" )
@@ -182,29 +197,29 @@ class PGDB:
             if any( x is None for x in (host, dbname, user) ):
                 if not all( x is None for x in (host, dbname, user ) ):
                     rkLogger.warning( "Passed some but not all of host, dbname, user; ignoring what was passed." )
-                params = PGDB._params.copy()
+                self.params = PGDB._params.copy()
             else:
-                params = { 'host': host,
-                           'port': port,
-                           'dbname': dbname,
-                           'user': user,
-                           'client_encoding': client_encoding
-                          }
+                self.params = { 'host': host,
+                                'port': port,
+                                'dbname': dbname,
+                                'user': user,
+                                'client_encoding': client_encoding
+                               }
                 if password is not None:
-                    params['password'] = password
+                    self.params['password'] = password
                 elif password_file is not None:
                     with open( password_file ) as ifp:
-                        params['password'] = ifp.readline().strip()
+                        self.params['password'] = ifp.readline().strip()
                 else:
                     raise ValueError( "If you give host, dbname, and user, you must also give "
                                       "either password or password_file" )
                 if set_default_connection_info:
-                    PGDB.set_connection_info( **params )
+                    PGDB.set_connection_info( **self.params )
 
-            if any( v is None for v in params.values() ):
+            if any( v is None for v in self.params.values() ):
                 raise RuntimeError( "Not enough information to connect to the database." )
-            
-            connector = functools.partial( psycopg.connect, **params )
+
+            connector = functools.partial( psycopg.connect, **self.params )
             sleept = sleept if sleept is not None else PGDB._sleept
             sleepmin = sleepmin if sleepmin is not None else PGDB._sleepmin
             sleepfac = sleepfac if sleepfac is not None else PGDB._sleepfac
@@ -212,7 +227,8 @@ class PGDB:
             sleepmax = sleepmax if sleepmax is not None else PGDB._sleepmax
             self.con = retry_with_sleep( connector, sleepmin=sleepmin, sleept=sleept, sleepfac=sleepfac,
                                          sleepfuzz=sleepfuzz, sleepmax=sleepmax,
-                                         failmessage=f"to connect to database {params['dbname']} on {params['host']}",
+                                         failmessage=( f"to connect to database {self.params['dbname']} "
+                                                       f"on {self.params['host']}" ),
                                          accept_exceptions=psycopg.OperationalError )
             self._con_is_mine = True
 
@@ -252,7 +268,7 @@ class PGDB:
         if self.curcursorisdict:
             self.cursor = self.con.cursor( row_factory=psycopg.rows.dict_row )
         else:
-            self.cursor = self.con.cursor()
+            self.cursor = self.con.cursor( row_factory=psycopg.rows.tuple_row )
 
 
     def close( self ):
@@ -348,7 +364,7 @@ class PGDB:
         self.timings.last_query_time = t1 - t0
         self.timings.tot_query_time += t1 - t0
 
-    def execute( self, q, subdict=None, silent=False, echo=None, explain=None ):
+    def execute( self, q, subdict=None, echo=None, explain=None ):
         """Runs a query, and returns either (rows, columns) or just rows.
 
         Parmaeters
@@ -388,7 +404,6 @@ class PGDB:
         """
         echo = echo if echo is not None else self.echoqueries
         explain = explain if explain is not None else self.alwaysexplain
-        analyze = analyze if analyze is not None else self.alwaysanalyze
 
         self.execute_nofetch( q, subdict, echo=echo, explain=explain, analyze=False )
         if self.curcursorisdict:
@@ -445,7 +460,8 @@ class ColumnMeta:
     An object has properties:
       column_name
       data_type
-      column_default
+      has_default
+      is_readonly
       is_nullable
       element_type
       pytype
@@ -457,110 +473,82 @@ class ColumnMeta:
       py_to_pg( pyobj )
       pg_to_py( pgobj )
 
+    This class does not support tables with multidimensional arrays;
+    you will get unexpected behavior and/or crashes if you try.
+
     """
 
-    # A dictionary of postgres type to type of the object in Python
-    # (This should *mostly* correspond to what you get raw out
-    # of psycopg, 'jsonb' being the one exception.)
-    typedict = {
-        'uuid': uuid.UUID,
-        'smallint': np.int16,
-        'integer': np.int32,
-        'bigint': np.int64,
-        'text': str,
-        'character varying': str,
-        'USER-DEFINED': str, 
-        'boolean': bool,
-        'real': np.float32,
-        'double precision': np.float64,
-        'jsonb': dict
-    }
-
     # A dictionary of "<type">: <2-element tuple>
+    # The key is the postgres type.
     # The first element of the tuple is a function that converts a python object
     #   to something you can feed to postgres (via something like cursor.execute).
     # The second element of the tuple is a function that converts what you get
     #   from postgres (via something like cursor.fetchone()) to the right type of python object.
     # If a function is "None", it means the identity function.  (So 0=1, P=NP, and Δs<0.)
+    #
+    # This is not meant to be a type enforcer.  If you give the wrong types when constructing
+    #   a query, you will get SQL errors.
 
     typeconverters = {
-        'jsonb': ( psycopg.types.json.Jsonb, None )
+        'smallint':          ( None, np.int16 ),
+        'integer':           ( None, np.int32 ),
+        'bigint':            ( None, np.int64 ),
+        'real':              ( None, np.float32 ),
+        'double precision':  ( None, np.float64 ),
+        'jsonb':             ( psycopg.types.json.Jsonb, None )
     }
 
-    def __init__( self, column_name=None, data_type=None, column_default=None,
-                  is_nullable=None, element_type=None, python_type=None ):
+    def __init__( self, column_name=None, data_type=None, has_default=False, is_readonly=False,
+                  is_nullable=None, element_type=None, py_to_pg=None, pg_to_py=None ):
         self.column_name = column_name
         self.data_type = data_type
-        self.pytype = python_type
-        self.column_default = column_default
+        self.has_default = has_default
+        self.is_readonly = is_readonly
         self.is_nullable = is_nullable
         self.element_type = element_type
 
-        if self.pytype is None:
-            ROB DO THINGS
-        
+        typ = self.element_type if self.data_type == "ARRAY" else self.data_type
+        if typ in self.typeconverters:
+            py_to_pg = py_to_pg if py_to_pg is not None else self.typeconverters[ typ ][0]
+            pg_to_py = pg_to_py if pg_to_py is not None else self.typeconverters[ typ ][1]
+        self.py_to_pg = functools.partial( self._py_to_pg, py_to_pg )
+        self.pg_to_py = functools.partial( self._pg_to_py, pg_to_py )
+
 
     def __getitem__( self, key ):
         return getattr( self, key )
 
-    def py_to_pg( self, pyobj ):
-        """Convert a python object to the corresponding postgres object for this column.
 
-        The "postgres object" is what would be fed to psycopg's
-        cursor.execute() in a substitution dictionary.
-
-        Most of the time, this is the identity function.
-
-        DBBase may override these functions at runtime for specific
-        ColumMeta instances if the DBBase subclass has a colconverters
-        dict.
-
-        """
-        # This and the next method are a little overdone now, since
-        #   ColumMeta.typeconverters has only one entry (for jsonb), and
-        #   that doesn't have a pg_to_py.
-        
-        if ( ( self.data_type == "ARRAY" )
-             and ( self.element_type in self.typeconverters )
-             and ( self.typeconverters[self.element_type][0] is not None )
-            ):
-            return [ self.typeconverters[self.element_type][0](i) for i in pyobj ]
-
-        elif ( ( self.data_type in self.typeconverters )
-               and ( self.typeconverters[self.data_type][0] is not None )
-              ):
-            return self.typeconverters[self.data_type][0]( pyobj )
-
-        return pyobj
+    def _py_to_pg( self, elemconverter, pyobj ):
+        if ( elemconverter is not None ) and ( pyobj is not None ):
+            if ( self.data_type == "ARRAY" ):
+                if not isseq( pyobj ):
+                    raise TypeError( "ARRAY column got a non-sequence python value to convert!" )
+                return [ None if p is None else elemconverter(p) for p in pyobj ]
+            else:
+                return elemconverter( pyobj )
+        else:
+            if isinstance( pyobj, np.ndarray ):
+                return pyobj.tolist()
+            else:
+                return pyobj
 
 
-    def pg_to_py( self, pgobj ):
-        """Convert a postgres object to python object for this column.
-
-        This "postgres object" is what you got back from a cursor.fetch* call.
-
-        Most of the time, this is the identity function.
-
-        """
-
-        if ( ( self.data_type == "ARRAY" )
-             and ( self.element_type in self.typeconverters )
-             and ( self.typeconverters[self.element_type][1] is not None )
-            ):
-            return [ self.typeconverters[self.element_type][1](i) for i in pgobj ]
-        elif ( ( self.data_type in self.typeconverters )
-               and ( self.typeconverters[self.data_type][1] is not None )
-              ):
-            return self.typeconverters[self.data_type][1]( pgobj )
-
-        return pgobj
+    def _pg_to_py( self, elemconverter, pgobj ):
+        if ( elemconverter is not None ) and ( pgobj is not None ):
+            if ( self.data_type == "ARRAY" ):
+                return [ None if p is None else elemconverter(p) for p in pgobj ]
+            else:
+                return elemconverter( pgobj )
+        else:
+            return pgobj
 
 
     def __repr__( self ):
         if self.data_type == 'ARRAY':
-            return f"ColumnMeta({self.column_name} [ARRAY({self.element_type})]"
+            return f"ColumnMeta({self.column_name}) [ARRAY({self.element_type})]"
         else:
-            return f"ColumnMeta({self.column_name} [{self.data_type}])"
+            return f"ColumnMeta({self.column_name}) [{self.data_type}])"
 
 
 class DBBase:
@@ -583,7 +571,7 @@ class DBBase:
     Postgres' search_path), then the subclass should also include:
 
       __tableschema__ = "<table schema in database>"
-    
+
     Subclasses may also optionally include a classproperty
     colconverters.  This is a dict of
 
@@ -592,15 +580,15 @@ class DBBase:
     where py_to_pg is a function that takes a python value and turns it
     into something you can throw to postgres, and pg_to_py is a function
     that takes what you get from postgres and turns it into what you
-    want the object property to be.  Either may be None, in which case a
-    default is used.  This is often not necessary, as psycopg will do
-    most of what you want, and the ColumMeta class already has something
-    that will encode things to what postgres wants for jsonb columns.
+    want the object property to be.  For ARRAY columns, these should be
+    converters for individual elements of the array (i.e. never make
+    pg_to_py "list".)  Either may be None, in which case a default is
+    used.  This is often not necessary, as psycopg will do most of what
+    you want, and the ColumnMeta class already has something that will
+    encode things to what postgres wants for jsonb columns.
 
-    (One note: the default assumption is that a jsonb column in postgres
-    corresponds to a dictionary in python.  If that's not true for your
-    table, then you *will* need an entry in colconverters for that
-    column.)
+    This class does not support classes with multidimensional arrays;
+    you will get unexpected behavior and/or crashes if you try.
 
     """
 
@@ -615,10 +603,10 @@ class DBBase:
             return sql.Identifier( cls.__tablename__ )
         else:
             return sql.Identifier( cls.__tableschema__, cls.__tablename__ )
-    
+
     @cached_classproperty
     def tablemeta( cls ):
-        """A dictionary of column_name : ColumMeta."""
+        """A dictionary of column_name : ColumnMeta."""
         return cls._load_table_meta()
 
     @property
@@ -629,8 +617,6 @@ class DBBase:
     @property
     def pgpks( self ):
         """A list of the values of the primary keys of this object, suitable for sending to postgres."""
-        tm = self.tablemeta
-        self._load_table_meta()
         return [ self.tablemeta[k].py_to_pg( getattr(self, k) ) for k in self._pk ]
 
     @classmethod
@@ -640,7 +626,9 @@ class DBBase:
         with PGDB( dictcursor=True ) as con:
             cols = con.execute( sql.SQL( textwrap.dedent(
                 """\
-                SELECT c.column_name,c.data_type,c.column_default,c.is_nullable,
+                SELECT c.column_name, c.data_type, c.is_nullable,
+                       (c.column_default IS NOT NULL OR c.is_identity='YES') AS has_default,
+                       (c.is_generated<>'NEVER' OR c.identity_generation='ALWAYS') as is_readonly,
                        e.data_type AS element_type
                 FROM information_schema.columns c
                 LEFT JOIN information_schema.element_types e
@@ -648,26 +636,21 @@ class DBBase:
                         'TABLE', c.dtd_identifier)
                        =(e.object_catalog, e.object_schema, e.object_name,
                          e.object_type, e.collection_type_identifier) )
-                WHERE table_name={table}
+                WHERE {where}
                 """
-            ) ).format( table=self.table_identifier ) )
-            tablemeta = { c['column_name']: ColumnMeta(**c) for c in cols }
+            ) ).format( where=sql.SQL( "table_name={tab}" if cls.__tableschema__ is None
+                                       else "table_name={tab} AND table_schema={schema}"
+                                      ).format( tab=cls.__tablename__, schema=cls.__tableschema__ ) ) )
 
-            if len(cls.colconverers) > 0:
-                for col, meta in tablemeta.items():
-                    if col in cls.colconverters:
-                        if cls.colconverters[col][0] is not None:
-                            # Play crazy games because of the confusingness of python late binding
-                            def _tmp_py_to_pg( self, pyobj, col=col ):
-                                return cls.colconverters[col][0]( pyobj )
-                            meta.py_to_pg = types.MethodType( _tmp_py_to_pg, meta )
-                        if cls.colconverters[col][1] is not None:
-                            def _tmp_pg_to_py( self, pgobj, col=col ):
-                                return cls.colconverters[col][1]( pgobj )
-                            meta.pg_to_py = types.MethodType( _tmp_pg_to_py, meta )
+        tablemetadict = { c['column_name']: c for c in cols }
 
-        for col, colmeta in tablemeta.items():
-            colmeta.column_default = colmeta.pg_to_py( colmeta.column_default )
+        if len( cls.colconverters ) > 0:
+            for col, metadict in tablemetadict.items():
+                if col in cls.colconverters:
+                    metadict['py_to_pg'] = cls.colconverters[ col ][0]
+                    metadict['pg_to_py'] = cls.colconverters[ col ][1]
+
+        tablemeta = { k: ColumnMeta( **v ) for k, v in tablemetadict.items() }
 
         return tablemeta
 
@@ -675,14 +658,14 @@ class DBBase:
     def _set_self( self, _vals, _cols, _noconvert=False, **kwargs ):
         vals = _vals
         cols = _cols
-        
+
         for col, meta in self.tablemeta.items():
-            setattr( self, col, meta.column_default )
+            setattr( self, col, None )
 
         mycols = set( self.tablemeta.keys() )
 
-        if isinstance( vals, collections.abc.Sequence ):
-            if ( ( not isinstance( cols, collections.abc.Sequence ) ) or ( len(cols) != len(vals) )
+        if isseq( vals ):
+            if ( ( not isseq( cols ) ) or ( len(cols) != len(vals) )
                  or ( not all( isinstance( c, str ) for c in cols ) ) ):
                 raise TypeError( "If vals is a list, cols must be a list of strings of the same length." )
             givenkeys = set( cols )
@@ -693,21 +676,21 @@ class DBBase:
                 if _noconvert:
                     setattr( self, k, v )
                 else:
-                    setattr( self, k, self.tablemeta[col].pg_to_py( v ) )
+                    setattr( self, k, self.tablemeta[k].pg_to_py( v ) )
 
         else:
             if ( not isinstance( vals, collections.abc.Mapping ) ) and ( vals is not None ):
                 raise TypeError( f"Invalid type for vals: {type(vals)}" )
-                
+
             if cols is not None:
                 raise ValueError( "cols must be None when vals is a dict or None" )
-            
+
             if isinstance( vals, collections.abc.Mapping ):
                 if len( kwargs ) > 0:
                     raise TypeError( f"Unknown arguments: {', '.join(kwargs.keys()) }" )
             else:
                 vals = kwargs
-                
+
             givenkeys = set( vals.keys() )
             if not givenkeys.issubset( mycols ):
                 raise TypeError( f"Unknown columns: {', '.join(givenkeys - mycols)}" )
@@ -716,7 +699,7 @@ class DBBase:
                 if _noconvert:
                     setattr( self, k, v )
                 else:
-                    setattr( self, col, self.tablemeta[col].pg_to_py( val ) )
+                    setattr( self, k, self.tablemeta[k].pg_to_py( v ) )
 
 
     def __init__( self, _vals=None, _cols=None, _noinit=False, _noconvert=True, **kwargs ):
@@ -737,7 +720,12 @@ class DBBase:
 
         The last one will not work if the table has a colum named _vals,
         _cols, _noinit, or _noconvert.
-        
+
+        NOTE: object properties will *not* have database defaults; ones
+        you don't specify will be initialized to None.  You can do
+        insert() with refresh=True to populate those fields when you
+        create the database table row.
+
         Parameters
         ----------
           _vals : dict, list, or None
@@ -751,7 +739,7 @@ class DBBase:
             Must be None if vals is not a list; required if vals is a
             list, in which case it must be a list of strings with the
             same length as vals.
-        
+
           _noconvert : bool, default True
             If True, assign the values in vals directly to the
             properties of self whose names are in cols.  If False,
@@ -780,16 +768,13 @@ class DBBase:
     def to_dict( self, columns=None, dbcon=None ):
         """Return a dictionary with the database fields."""
 
-        self._load_table_meta( dbcon=dbcon )
-
-        retval = {}
         if columns is not None:
             if any( c not in self.tablemeta for c in columns ):
                 raise ValueError( f"Not all of the columns in {columns} are in the table" )
         else:
             columns = self.tablemeta.keys()
 
-        return [ getattr( self, col, None ) for col in columns ]
+        return { col: getattr( self, col, None ) for col in columns }
 
 
     @property
@@ -797,17 +782,19 @@ class DBBase:
         return self._get_format_values()
 
 
-    def _get_format_values( self, columns=None, sqlid=True ):
+    def _get_format_values( self, columns=None, sqlid=True, nopk=False ):
         """Create a dictionary for use with ** in a sql.SQL(...).format() call.
 
         The columns that are included in the dictionary interacts with default
         columns in a potentially confusing way.
 
+        Readonly columns will never be included.
+
         IF self does NOT have an attribute corresponding to a column, then
         that column will not be in the returned dictionary.
 
         IF self.{column} is None, and the table has a default that is *not*
-        None, that column will not be in the returned dictionary.
+        NULL, that column will not be in the returned dictionary.
 
         In other words, if self.{column} doesn't exist, or self.{column} is
         None, it means that the actual table column will get the PostgreSQL
@@ -831,11 +818,15 @@ class DBBase:
             sql.Identifier.  If False, then the keys of the returned
             dictionary are strings.
 
+          nopk : bool, default False
+            Do not include primary keys.  Use this if you intend to
+            feed the result to an UPDATE.
+
         Returns
         -------
           dict of { psycopg.sql.Identifier(column_name): value }
 
-          (unless sqlid is True, in which case the keys are just strings
+          (unless sqlid is False, in which case the keys are just strings
           of colum_name)
 
         """
@@ -848,7 +839,9 @@ class DBBase:
             columns = self.tablemeta.keys()
 
         for col in columns:
-            val = getattr( self, col, None ):
+            val = getattr( self, col, None )
+            if ( self.tablemeta[col].is_readonly ) or ( nopk and ( col in self._pk ) ):
+                continue
             if val is None:
                 # What to do when val is None is not necessarily obvious.  There are a couple
                 #  of possibilities:
@@ -856,17 +849,19 @@ class DBBase:
                 # (2) It just hasn't been set yet in the object, so we want the
                 #     database row to keep what it has, or (in the case of an insert)
                 #     get the default value.
-                # How to know which is the case?  Assume that if the column_default is None,
-                # then we're in case (1), but if it's not None, we're in case (2).
-                if self.tablemeta[col].column_default is None:
-                    subdict[ sql.Identifier(col) ] = None
+                # How to know which is the case?  Assume that if the column default is NULL
+                # (or the column has no default) then we're in case (1), otherwise we're in case (2).
+                if not self.tablemeta[col].has_default:
+                    subdict[ sql.Identifier(col) if sqlid else col ] = None
             else:
-                subdict[ sql.Identifier(col) ] = self.tablemeta[ col ].py_to_pg( val )
+                subdict[ sql.Identifier(col) if sqlid else col ] = self.tablemeta[ col ].py_to_pg( val )
 
         return subdict
 
 
-    _pk_query_where_where_re = re.compile( r'^\s*(WHERE|AND|OR)?\s$' )
+    _pk_query_where_where_re = re.compile( r'^\s*(WHERE|AND|OR)?\s*$' )
+
+
     @classmethod
     def _construct_pk_query_where( cls, *args, where="WHERE", me=None ):
         if ( not isinstance( where, str ) ) or ( not cls._pk_query_where_where_re.search( where ) ):
@@ -882,7 +877,7 @@ class DBBase:
                 raise ValueError( f"{cls.__tablename__} has a {len(cls._pk)}-element "
                                   f"{'compound ' if len(cls._pk)>1 else ''}primary key, but "
                                   f"you passed {len(args)} values" )
-            args = [ self.tablemeta[k].py_to_pg(v) for k, v in zip( self._pk, args ) ]
+            args = [ cls.tablemeta[k].py_to_pg(v) for k, v in zip( cls._pk, args ) ]
 
 
         q = sql.SQL( "{where}{sp}{omg}" ).format( where=sql.SQL( where ), sp=sp,
@@ -896,14 +891,14 @@ class DBBase:
     @property
     def pk_where( self ):
         return self._construct_pk_query_where( me=self )
-        
-    
+
+
     @classmethod
     def get( cls, *args, pgdb=None ):
         """Get an object from a table row with the specified primary key(s)."""
 
         q = sql.SQL( "SELECT * FROM {tab} {where}"
-                    ).format( tab=self.table_identifier, where=cls._construct_pk_query_where( *args ) )
+                    ).format( tab=cls.table_identifier, where=cls._construct_pk_query_where( *args ) )
         with PGDB( pgdb ) as pgdb:
             rows, cols = pgdb.execute( q )
 
@@ -940,25 +935,29 @@ class DBBase:
         if not isseq(pks):
             raise TypeError( "Must pass a list of primary keys to get_batch" )
 
+        pconvs = [ cls.tablemeta[k].py_to_pg for k in cls._pk ]
         if len(cls._pk) == 1:
             if not all( ( not isseq(p) ) or ( len(p) == 1 ) for p in pks ):
-                raise ValueError( "cls.__tablename__ has a single primary key, but you passed "
-                                  "some multiple-key values to get_batch" )
-            pks = [ p if isseq(p) else [p] for p in pks ]
+                raise ValueError( f"{cls.__tablename__} has a single primary key, but you passed "
+                                  f"some multiple-key values to get_batch" )
+            pks = [ [ pconv(onep) for pconv, onep in zip(pconvs, p) ] if isseq(p)
+                    else [ pconvs[0](p) ]
+                    for p in pks ]
         else:
             if not all( isseq(p) and ( len(p) == len(cls._pk) ) for p in pks ):
-                raise ValueError( "cls.__tablename__ has a {len(cls._pk)}-element primary key, but "
-                                  "not everything you passed to get_batch has that many elements." )
+                raise ValueError( f"{cls.__tablename__} has a {len(cls._pk)}-element primary key, but "
+                                  f"not everything you passed to get_batch has that many elements." )
+            pks = [ [ pconv(onep) for pconv, onep in zip(pconvs, p) ] for p in pks ]
 
         collist = sql.SQL(",").join( sql.Identifier(c) for c in cls._pk )
-        joincond = sql.SQL(" AND ").join( [ sql.SQL(f"t.{pk}={tab}.{pk}" ).format( tab=cls.table_identfier,
+        joincond = sql.SQL(" AND ").join( [ sql.SQL( "t.{pk}={tab}.{pk}" ).format( tab=cls.table_identifier,
                                                                                    pk=sql.Identifier(c) )
                                           for c in cls._pk ] )
         mess = sql.SQL(", ").join( ( sql.SQL("(") + sql.SQL(",").join(p) + sql.SQL(")") ) for p in pks )
-            
-        q = sql.SQL( "SELECT * FROM {tab} JOIN (VALUES {mess}) AS t({collist}) ON {joincond}" 
+
+        q = sql.SQL( "SELECT * FROM {tab} JOIN (VALUES {mess}) AS t({collist}) ON {joincond}"
                     ).format( tab=cls.table_identifier, mess=mess, collist=collist, joincond=joincond )
-        
+
         with PGDB( pgdb ) as pgdb:
             rows, cols = pgdb.execute( q )
             objs = [ cls( row, cols, _noconvert=False ) for row in rows ]
@@ -973,7 +972,7 @@ class DBBase:
                                   sql.SQL( "{k} IS NULL" if v is None else "{k}={v}" )
                                   .format( k=sql.Identifier(k), v=cls.tablemeta[k].py_to_pg(v) )
                                   for k, v in attrs.items() ) )
-        with DBCon( pgdb, dictcursor=False ) as con:
+        with PGDB( pgdb, dictcursor=False ) as con:
             rows, cols = con.execute( q )
             objs = [ cls( row, cols, _noconvert=False ) for row in rows ]
 
@@ -982,7 +981,7 @@ class DBBase:
 
     def refresh( self, pgdb=None ):
         q = sql.SQL( "SELECT * FROM {tab} {where}" ).format( tab=self.table_identifier, where=self.pk_where )
-        
+
         with PGDB( pgdb, dictcursor=False ) as con:
             rows, cols = con.execute( q )
 
@@ -996,42 +995,75 @@ class DBBase:
 
 
     def insert( self, pgdb=None, refresh=True, nocommit=False ):
-        if refresh and nocommit:
-            raise RuntimeError( "Can't refresh with nocommit" )
-
-        keys, vals = map( list, zip( *(self._format_values.items()) ) )
-        q = sql.SQL( "INSERT INTO {tab}({keys}) VALUES ({vals})"
-                    ).format( tab=self.table_identifier,
-                              keys=sql.SQL(',').join( keys ),
-                              vals=sql.SQL(',').join( vals ) )
+        fvals = self._format_values
+        if len( fvals ) == 0:
+            q = sql.SQL( "INSERT INTO {tab} DEFAULT VALUES RETURNING *" ).format( tab=self.table_identifier )
+        else:
+            keys, vals = map( list, zip( *(fvals.items()) ) )
+            q = sql.SQL( "INSERT INTO {tab}({keys}) VALUES ({vals}) RETURNING *"
+                        ).format( tab=self.table_identifier,
+                                  keys=sql.SQL(',').join( keys ),
+                                  vals=sql.SQL(',').join( vals ) )
         with PGDB( pgdb ) as con:
-            con.execute( q, subdict )
+            rows, cols = con.execute( q )
+            if len(rows) != 1:
+                raise ValueError( "Got multiple rows back from insert; this should never happen." )
+            if refresh:
+                self._set_self( rows[0], cols, _noconvert=False )
             if not nocommit:
                 con.commit()
-                if refresh:
-                    self.refresh( con )
+
 
     def delete_from_db( self, pgdb=None, nocommit=False ):
-        with PGDB( pgdb ) as con:
-            pgdb.execute( sql.SQL( "DELETE FROM {tab} WHERE {where}" )
+        with PGDB( pgdb ) as pgdb:
+            pgdb.execute( sql.SQL( "DELETE FROM {tab} {where}" )
                           .format( tab=self.table_identifier, where=self.pk_where ) )
             if not nocommit:
                 pgdb.commit()
 
 
     def update( self, pgdb=None, refresh=False, nocommit=False ):
-        if refresh and nocommit:
-            raise RuntimeError( "Can't refresh with nocommit" )
+        """Update the database to match what's in the object.
+
+        Note that handling of fields that are None is complex.  It's not
+        clear if a None (or missing) field means you want NULL in the
+        database, or you don't want anything done in the database.  If
+        the field has a default in the database that is *not* NULL, then
+        this field is *not* included in the update.  If the field in the
+        database is default NULL, then the field *is* included in the
+        update.
+
+        The assumption is that if there's a non-NULL default in the
+        database, then probably the field should never be NULL.  This is
+        not a perfect assumption; think about whether we should be
+        checking if the column is nullable, and if the behavior should
+        change.  In the mean time, it is what it is.
+
+        """
+        subs = self._get_format_values( nopk=True )
+        if len(subs) == 0:
+            rkLogger.warning( "No columns would have been updated, doing nothing." )
+            return
 
         with PGDB( pgdb ) as pgdb:
-            pgdb.execute( sql.SQL( "UPDATE {tab} SET {mess} {where}" )
-                          .format( mess=sql.SQL(",").join( sql.SQL( "{k}={v}" ).format( k=k, v=v )
-                                                           for k, v in self._format_values.items() )
-                                   where=self.pk_where ) )
+            rows, cols = pgdb.execute( sql.SQL( "UPDATE {tab} SET {mess} {where} RETURNING *" )
+                                       .format( where=self.pk_where, tab=self.table_identifier,
+                                                mess=sql.SQL(",").join( sql.SQL( "{k}={v}" ).format( k=k, v=v )
+                                                                        for k, v in subs.items() )
+                                               ) )
+            if len(rows) == 0:
+                raise ValueError( f"Got no rows back from update of {self.__tablename__} "
+                                  f"with primary keys {self.pks}.  Either this row does not exist, "
+                                  f"or another process deleted it (or changed the primary keys) "
+                                  f"at ~the same time." )
+            if len(rows) != 1:
+                pgdb.rollback()
+                raise ValueError( f"Got multiple rows back from update of {self.__tablename__} "
+                                  f"with primary keys {self.pks}.  This should never happen." )
+            if refresh:
+                self._set_self( rows[0], cols, _noconvert=False )
             if not nocommit:
                 pgdb.commit()
-                if refresh:
-                    self.refresh( pgdb )
 
 
     @classmethod
@@ -1049,12 +1081,15 @@ class DBBase:
               * a dict of lists.  This is the safest one to use.
               * a list of objects of type cls
 
+             In the first two cases, do not include any readonly columns
+             in the data you send; you will get an error if you do so.
+
              Warning : in the case of a list of objects, it assumes that
              all properties in the first object in the list that are
              None and that do *not* have a database default of None are
              going to be None for *all* of the objects.  If this is not
              the case, don't use this form.
-        
+
           upsert: bool, default False
              If False, then objects whose primary key is already in the
              database will be ignored.  If True, then objects whose
@@ -1081,6 +1116,9 @@ class DBBase:
              which case it's the caller's responsibility to do that copy
              and commit to the database.
 
+             nocommit requires you to pass a pgdb; otherwise, the temp
+             table won't survive the function call.
+
         Returns
         -------
            int OR sql.Composed
@@ -1095,14 +1133,20 @@ class DBBase:
         if len(data) == 0:
             return
 
+        if nocommit and ( pgdb is None ):
+            raise ValueError( "nocommit requires pgdb" )
+
         if isinstance( data, list ) and isinstance( data[0], dict ):
             columns = list( data[0].keys() )
+            if not all( list( d.keys() ) == columns for d in data ):
+                raise ValueError( "Every dictionary in the list must have the same keys." )
             # Alas, psycopg's copy seems to index the thing it's passed,
             #   so we can't just pass it d.values()
-            values = [ list( d.values() ) for d in data ]
+            values = [ [ cls.tablemeta[k].py_to_pg(v) for k, v in d.items() ] for d in data ]
         elif isinstance( data, dict ):
             columns = list( data.keys() )
-            values = [ [ data[c][i] for c in columns ] for i in range(len(data[columns[0]])) ]
+            values = [ [ cls.tablemeta[c].py_to_pg(data[c][i]) for c in columns ]
+                       for i in range( len(data[columns[0]]) ) ]
         elif isinstance( data, list ) and isinstance( data[0], cls ):
             # This isn't entirely satisfying.  But, we're going
             #   to assume that things that are None because they
@@ -1110,15 +1154,14 @@ class DBBase:
             #   the same in every object.
             sd0 = data[0]._get_format_values( sqlid=False )
             columns = list( sd0.keys() )
-            values = [ list( d._get_format_values( columns=columns ).values() ) for d in data ]
+            values = [ [ cls.tablemeta[c].py_to_pg( getattr(d, c, None) ) for c in columns ] for d in data ]
         else:
             raise TypeError( f"data must be something other than a {cls.__name__}" )
 
         with PGDB( pgdb ) as con:
             con.execute( "DROP TABLE IF EXISTS temp_bulk_upsert" )
-            # ...I think LIKE {tab} will also copy defaults.  Yes?
             con.execute( sql.SQL( "CREATE TEMP TABLE temp_bulk_upsert (LIKE {tab})" )
-                         .format( tab=self.table_identifier ) )
+                         .format( tab=cls.table_identifier ) )
             with con.cursor.copy( sql.SQL( "COPY temp_bulk_upsert({cols}) FROM STDIN" )
                                   .format( cols=sql.SQL(",").join( sql.Identifier(c) for c in columns ) )
                                  ) as copier:
@@ -1126,19 +1169,22 @@ class DBBase:
                     copier.write_row( v )
 
             if not assume_no_conflict:
+                pknames = sql.SQL(",").join( sql.Identifier(k) for k in cls._pk )
                 if not upsert:
-                    conflict = sql.SQL( "ON CONFLICT ({pks}) DO NOTHING" ).format( pks=self.pgpks )
+                    conflict = sql.SQL( "ON CONFLICT ({pks}) DO NOTHING" ).format( pks=pknames )
                 else:
                     conflict = sql.SQL( "ON CONFLICT ({pks}) DO UPDATE SET {mess}"
-                                       ).format( pks=self.pgpks,
-                                                 mess=sql.SQL(",").join( sql.SQL( "{c}=EXCLUDED.{c}" ).format( c=c )
+                                       ).format( pks=pknames,
+                                                 mess=sql.SQL(",").join( sql.SQL( "{c}=EXCLUDED.{c}" )
+                                                                         .format( c=sql.Identifier(c) )
                                                                          for c in columns ) )
             else:
                 conflict = sql.SQL( "" )
 
-            q = sql.SQL( "INSERT INTO {tab} SELECT * FROM temp_bulk_upsert {conflict}"
-                        ).format( tab=self.table_identifier, conflict=conflict )
-            
+            q = sql.SQL( "INSERT INTO {tab}({cols}) SELECT {cols} FROM temp_bulk_upsert {conflict}"
+                        ).format( tab=cls.table_identifier, conflict=conflict,
+                                  cols=sql.SQL(",").join( sql.Identifier(c) for c in columns ) )
+
             if nocommit:
                 return q
             else:
@@ -1148,8 +1194,12 @@ class DBBase:
                 con.commit()
                 return ninserted
 
+
 # ======================================================================
 # A Postgres migration manager
+#
+# Must run PGDB.set_connection_info before running this, either explicitly, or
+#   by instantiating an object.
 #
 # Creates a table _migrations_applied in the given database.  Reads
 #   all *.sql files sorted in utf-8 code point order (NFC).  Compares
@@ -1164,19 +1214,13 @@ class DBBase:
 # Originally written by rknop for FASTDB and/or Roman SNPIT, both of
 #   which were under BSD-like licenses.
 
-def apply_migrations( direc=None, dbhost=None, dbport=5432, dbuser=None, dbpass=None, dbpassfile=None ):
-    if any( x is None for x in ( direc, dbhost, dbport, dbuser ) ):
-        raise ValueError( "Must give a direc, dbhost, dbport, and dbuser" )
+def apply_migrations( direc=None ):
+    if direc is None:
+        raise ValueError( "Must give a direc" )
 
     direc = pathlib.Path( direc )
     if not direc.is_dir():
         raise RuntimeError( f"{str(direc)} is not a directory" )
-    
-    if dbpass is None:
-        if dbpassfile is None:
-            raise ValueError( "Must give dbpass or dbpassfile" )
-        with open( dbpassfile ) as ifp:
-            dbpass = dbpassfile.readline().strip()
 
     loglevel = rkLogger.getEffectiveLevel()
     try:
@@ -1184,27 +1228,32 @@ def apply_migrations( direc=None, dbhost=None, dbport=5432, dbuser=None, dbpass=
         rkLogger.set_level( logging.INFO )
 
         sqlfiles = [ f for f in direc.iterdir() if f.name[-4:] == '.sql' ]
-        sqlfiles.sort( key=lambda s: unicodedata.normalize( "NFC", s ) )
+        sqlfiles.sort( key=lambda s: unicodedata.normalize( "NFC", s.name ) )
+        knownfiles = set( s.name for s in sqlfiles )
 
-        with DBCon() as conn:
+        with PGDB() as pgdb:
             try:
-                rows, _cols = conn.execute( "SELECT filename,md5sum,applied_time "
+                rows, _cols = pgdb.execute( "SELECT filename,md5sum,applied_time "
                                             "FROM _migrations_applied "
                                             "ORDER BY filename" )
                 applied = [ row[0] for row in rows ]
                 md5sums = [ row[1] for row in rows ]
                 when = [ row[2] for row in rows ]
             except psycopg.errors.UndefinedTable:
-                conn.rollback()
-                conn.execute_nofetch( "CREATE TABLE _migrations_applied( "
+                pgdb.rollback()
+                pgdb.execute_nofetch( "CREATE TABLE _migrations_applied( "
                                       "  filename text,"
                                       "  applied_time timestamp with time zone DEFAULT NOW(),"
                                       "  md5sum UUID"
                                       ")" )
-                conn.commit()
+                pgdb.commit()
                 applied = []
                 md5sums = []
                 when = []
+
+            if not set( applied ).issubset( knownfiles ):
+                raise RuntimeError( f"The following files have been applied but don't exist: "
+                                    f"{set(applied)-knownfiles}" )
 
             strio = io.StringIO()
             strio.write( "Previously applied:\n" )
@@ -1225,12 +1274,15 @@ def apply_migrations( direc=None, dbhost=None, dbport=5432, dbuser=None, dbpass=
 
             for i in range( len(applied), len(sqlfiles) ):
                 rkLogger.info( f"Applying {sqlfiles[i]}..." )
-                rval = subprocess.run( [ "psql", "-h", dbhost, "-p", str(dbport), "-U", dbuser,
+                rval = subprocess.run( [ "psql",
+                                         "-h", pgdb.params['host'],
+                                         "-p", str(pgdb.params['port']),
+                                         "-U", pgdb.params['user'],
                                          "-v", "ON_ERROR_STOP=on",
                                          "-f", sqlfiles[i],
                                          "--single-transaction", "-b",
-                                         dbname ],
-                                       env={ 'PGPASSWORD': dbpass },
+                                         pgdb.params['dbname'] ],
+                                       env={ **os.environ, 'PGPASSWORD': pgdb.params['password'] },
                                        capture_output=True )
                 if rval.returncode != 0:
                     rkLogger.error( f"Error processing {sqlfiles[i]}:\n{rval.stderr.decode('utf-8')}" )
@@ -1239,10 +1291,10 @@ def apply_migrations( direc=None, dbhost=None, dbport=5432, dbuser=None, dbpass=
                 with open( sqlfiles[i], "rb" ) as ifp:
                     filemd5.update( ifp.read() )
                 md5sum = filemd5.hexdigest()
-                conn.execute_nofetch( sql.SQL( "INSERT INTO _migrations_applied(filename,md5sum) "
+                pgdb.execute_nofetch( sql.SQL( "INSERT INTO _migrations_applied(filename,md5sum) "
                                                "VALUES({fn},{md5})" )
                                       .format( fn=sqlfiles[i].name, md5=md5sum ) )
-                conn.commit()
+                pgdb.commit()
 
     finally:
         rkLogger.set_level( loglevel )

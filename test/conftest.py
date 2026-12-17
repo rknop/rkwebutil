@@ -7,11 +7,25 @@
 import pytest
 
 import psycopg
-import psycopg.rows
+
+
+@pytest.fixture(scope='session')
+def dbparams():
+    return { 'host': 'postgres',
+             'port': 5432,
+             'dbname': 'test_rkwebutil',
+             'user': 'postgres',
+             'password': 'fragile' }
 
 
 @pytest.fixture(scope='module')
-def database():
-    conn = psycopg.connect( host='postgres', user='postgres', password='fragile', dbname='test_rkwebutil',
-                            row_factory=psycopg.rows.dict_row )
-    return conn
+def database( dbparams ):
+    try:
+        conn = psycopg.connect( **dbparams )
+        yield conn
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            # ¯\(ツ)/¯
+            pass
