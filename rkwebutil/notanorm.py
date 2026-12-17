@@ -461,7 +461,8 @@ class ColumnMeta:
       column_name
       data_type
       has_default
-      is_readonly
+      is_generated
+      identity_generation
       is_nullable
       element_type
       pytype
@@ -498,12 +499,13 @@ class ColumnMeta:
         'jsonb':             ( psycopg.types.json.Jsonb, None )
     }
 
-    def __init__( self, column_name=None, data_type=None, has_default=False, is_readonly=False,
-                  is_nullable=None, element_type=None, py_to_pg=None, pg_to_py=None ):
+    def __init__( self, column_name=None, data_type=None, has_default=False, is_generated=False,
+                  identity_generation=None, is_nullable=None, element_type=None, py_to_pg=None, pg_to_py=None ):
         self.column_name = column_name
         self.data_type = data_type
         self.has_default = has_default
-        self.is_readonly = is_readonly
+        self.is_generated = is_generated
+        self.identity_generation = identity_generation
         self.is_nullable = is_nullable
         self.element_type = element_type
 
@@ -517,6 +519,14 @@ class ColumnMeta:
 
     def __getitem__( self, key ):
         return getattr( self, key )
+
+    @property
+    def insertable( self ):
+        return not self.is_generated
+
+    @property
+    def updatable( self ):
+        return ( not self.is_generated ) and ( self.identity_generation != 'ALWAYS' )
 
 
     def _py_to_pg( self, elemconverter, pyobj ):
@@ -628,7 +638,7 @@ class DBBase:
                 """\
                 SELECT c.column_name, c.data_type, c.is_nullable,
                        (c.column_default IS NOT NULL OR c.is_identity='YES') AS has_default,
-                       (c.is_generated<>'NEVER' OR c.identity_generation='ALWAYS') as is_readonly,
+                       (c.is_generated<>'NEVER') AS is_generated, c.identity_generation,
                        e.data_type AS element_type
                 FROM information_schema.columns c
                 LEFT JOIN information_schema.element_types e
@@ -782,13 +792,11 @@ class DBBase:
         return self._get_format_values()
 
 
-    def _get_format_values( self, columns=None, nopk=False ):
+    def _get_format_values( self, columns=None, nopk=False, forupdate=False ):
         """Create a dictionary for use with ** in a sql.SQL(...).format() call.
 
         The columns that are included in the dictionary interacts with default
         columns in a potentially confusing way.
-
-        Readonly columns will never be included.
 
         IF self does NOT have an attribute corresponding to a column, then
         that column will not be in the returned dictionary.
@@ -817,6 +825,11 @@ class DBBase:
             Do not include primary keys.  Use this if you intend to
             feed the result to an UPDATE.
 
+          forupdate : bool, default False
+            Normally, omits columns that aren't insertable, thus
+            returning a dictionary suitable for INSERT.  If forupdate is
+            True, instead omit columns that aren't updatable.
+
         Returns
         -------
           dict of { column_name (str): value }
@@ -832,7 +845,8 @@ class DBBase:
 
         for col in columns:
             val = getattr( self, col, None )
-            if ( self.tablemeta[col].is_readonly ) or ( nopk and ( col in self._pk ) ):
+            meta = self.tablemeta[col]
+            if ( not ( meta.updatable if forupdate else meta.insertable ) ) or ( nopk and ( col in self._pk ) ):
                 continue
             if val is None:
                 # What to do when val is None is not necessarily obvious.  There are a couple
@@ -992,7 +1006,7 @@ class DBBase:
             q = sql.SQL( "INSERT INTO {tab} DEFAULT VALUES RETURNING *" ).format( tab=self.table_identifier )
         else:
             keys, vals = map( list, zip( *(fvals.items()) ) )
-            q = sql.SQL( "INSERT INTO {tab}({keys}) VALUES ({vals}) RETURNING *"
+            q = sql.SQL( "INSERT INTO {tab}({keys}) OVERRIDING SYSTEM VALUE VALUES ({vals}) RETURNING *"
                         ).format( tab=self.table_identifier,
                                   keys=sql.SQL(',').join( sql.Identifier(k) for k in keys ),
                                   vals=sql.SQL(',').join( vals ) )
@@ -1032,7 +1046,7 @@ class DBBase:
         change.  In the mean time, it is what it is.
 
         """
-        subs = self._get_format_values( nopk=True )
+        subs = self._get_format_values( nopk=True, forupdate=True )
         if len(subs) == 0:
             rkLogger.warning( "No columns would have been updated, doing nothing." )
             return
@@ -1059,6 +1073,61 @@ class DBBase:
                 pgdb.commit()
 
 
+    def upsert( self, pgdb=None, refresh=False, nocommit=False ):
+        """Update the database to match what's in the object, creating the row if it doesn't exist.
+
+        Columns which are None and have a default are left unchanged in
+        the database, and get their default on insert.  If
+        refresh=True, the object will have those properties updated to the
+        default from the database.
+
+        """
+
+        subs = self._get_format_values()
+        setcols = [ c for c in subs.keys() if self.tablemeta[c].updatable ]
+        if len( setcols ) == 0:
+            # Nothing to change, but DO UPDATE needs a SET for RETURNING to give us
+            #   the existing row.  Pick an arbitrary updatable column and set it to itself.
+            anycol = next( ( c for c, m in self.tablemeta.items() if m.updatable ), None )
+            if anycol is None:
+                raise RuntimeError( f"{self.__tablename__} has no updatable columns; upsert won't work." )
+            conflict = sql.SQL( "{c}={tab}.{c}" ).format( c=sql.Identifier(anycol), tab=self.table_identifier )
+        else:
+            conflict = sql.SQL(",").join( sql.SQL( "{c}=EXCLUDED.{c}").format( c=sql.Identifier(c) )
+                                          for c in setcols )
+
+        if len(subs) == 0:
+            q = sql.SQL( "INSERT INTO {tab} DEFAULT VALUES RETURNING *" ).format( tab=self.table_identifier )
+        else:
+            q = sql.SQL( textwrap.dedent(
+                """\
+                INSERT INTO {tab}({fields})
+                OVERRIDING SYSTEM VALUE
+                VALUES ({vals})
+                ON CONFLICT ({pks}) DO UPDATE SET {conflict}
+                RETURNING *
+                """
+            )  ).format( tab=self.table_identifier,
+                         fields=sql.SQL(",").join( sql.Identifier(c) for c in subs.keys() ),
+                         pks=sql.SQL(",").join( sql.Identifier(p) for p in self._pk ),
+                         vals=sql.SQL(",").join( subs.values() ),
+                         conflict=conflict )
+        with PGDB( pgdb ) as pgdb:
+            rows, cols = pgdb.execute( q )
+            if len(rows) == 0:
+                raise ValueError( f"Got no rows back from an upsert of {self.__tablename__} with primary keys "
+                                  f"{self.pks}.  This is alarming." )
+            elif len(rows) > 1:
+                raise ValueError( f"Got multiple rows back from an upsert of {self.__tablename__} with primary keys "
+                                  f"{self.pks}.  This should never happen." )
+
+            else:
+                if refresh:
+                    self._set_self( rows[0], cols, _noconvert=False )
+                if not nocommit:
+                    pgdb.commit()
+
+
     @classmethod
     def bulk_insert_or_upsert( cls, data, upsert=False, assume_no_conflict=False,
                                pgdb=None, nocommit=False ):
@@ -1074,14 +1143,17 @@ class DBBase:
               * a dict of lists.  This is the safest one to use.
               * a list of objects of type cls
 
-             In the first two cases, do not include any readonly columns
-             in the data you send; you will get an error if you do so.
-
              Warning : in the case of a list of objects, it assumes that
              all properties in the first object in the list that are
              None and that do *not* have a database default of None are
              going to be None for *all* of the objects.  If this is not
              the case, don't use this form.
+
+             In the first two cases, generated columns are ignored.
+
+             If there are values for columns that have ALWAYS identity
+             values, what you've passed will override (using "OVERRIDING
+             SYSTEM VALUE").
 
           upsert: bool, default False
              If False, then objects whose primary key is already in the
@@ -1151,6 +1223,9 @@ class DBBase:
         else:
             raise TypeError( f"data must be something other than a {cls.__name__}" )
 
+        insertsql = sql.SQL(",").join( [ sql.Identifier(c) for c in columns if cls.tablemeta[c].insertable ] )
+        updatecols = [ c for c in columns if cls.tablemeta[c].updatable ]
+
         with PGDB( pgdb ) as con:
             con.execute( "DROP TABLE IF EXISTS temp_bulk_upsert" )
             cols = sql.SQL(",").join( sql.Identifier(c) for c in columns )
@@ -1165,16 +1240,20 @@ class DBBase:
                 if not upsert:
                     conflict = sql.SQL( "ON CONFLICT ({pks}) DO NOTHING" ).format( pks=pknames )
                 else:
-                    conflict = sql.SQL( "ON CONFLICT ({pks}) DO UPDATE SET {mess}"
-                                       ).format( pks=pknames,
-                                                 mess=sql.SQL(",").join( sql.SQL( "{c}=EXCLUDED.{c}" )
-                                                                         .format( c=sql.Identifier(c) )
-                                                                         for c in columns ) )
+                    if len(updatecols) == 0:
+                        conflict = sql.SQL( "ON CONFLICT ({pks}) DO NOTHING" ).format( pks=pknames )
+                    else:
+                        conflict = sql.SQL( "ON CONFLICT ({pks}) DO UPDATE SET {mess}"
+                                           ).format( pks=pknames,
+                                                     mess=sql.SQL(",").join( sql.SQL( "{c}=EXCLUDED.{c}" )
+                                                                             .format( c=sql.Identifier(c) )
+                                                                             for c in updatecols ) )
             else:
                 conflict = sql.SQL( "" )
 
-            q = sql.SQL( "INSERT INTO {tab}({cols}) SELECT {cols} FROM temp_bulk_upsert {conflict}"
-                        ).format( tab=cls.table_identifier, conflict=conflict, cols=cols )
+            q = sql.SQL( "INSERT INTO {tab}({cols}) OVERRIDING SYSTEM VALUE "
+                         "SELECT {cols} FROM temp_bulk_upsert {conflict}"
+                        ).format( tab=cls.table_identifier, conflict=conflict, cols=insertsql )
 
             if nocommit:
                 return q
