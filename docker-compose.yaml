@@ -11,7 +11,7 @@ services:
         - "8025:8025"
 
   postgres:
-    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test_postgres:${DOCKER_VERSION:-test20251209}
+    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test_postgres:${DOCKER_VERSION:-test20261217}
     build:
       context: test/docker_postgres
     environment:
@@ -30,7 +30,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test_flask:${DOCKER_VERSION:-test20251209}
+    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test_flask:${DOCKER_VERSION:-test20261217}
     build:
       context: .
       dockerfile: ./test/docker_flask/Dockerfile
@@ -66,7 +66,7 @@ services:
       interval: 5s
       timeout: 10s
       retries: 5
-    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test_flask:${DOCKER_VERSION:-test20251209}
+    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test_flask:${DOCKER_VERSION:-test20261217}
     build:
       context: .
       dockerfile: test/docker_flask/Dockerfile
@@ -83,8 +83,9 @@ services:
 
   webpy:
     depends_on:
-      createdb:
-        condition: service_completed_successfully
+      # Commenting out; see comment in flask
+      # createdb:
+      #   condition: service_completed_successfully
       mailhog:
         condition: service_started
     healthcheck:
@@ -92,7 +93,7 @@ services:
       interval: 5s
       timeout: 10s
       retries: 5
-    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test_webpy:${DOCKER_VERSION:-test20251209}
+    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test_webpy:${DOCKER_VERSION:-test20261217}
     build:
       context: .
       dockerfile: test/docker_webpy/Dockerfile
@@ -109,8 +110,9 @@ services:
 
   apache:
     depends_on:
-      createdb:
-        condition: service_completed_successfully
+      # Commenting out; see comment in flask
+      # createdb:
+      #   condition: service_completed_successfully
       mailhog:
         condition: service_started
     healthcheck:
@@ -118,7 +120,7 @@ services:
       interval: 5s
       timeout: 10s
       retries: 5
-    image: ${DOCKER_ACHIVE:-ghcr.io/rknop}/rkwebutil_test_apache:${DOCKER_VERSION:-test20251209}
+    image: ${DOCKER_ACHIVE:-ghcr.io/rknop}/rkwebutil_test_apache:${DOCKER_VERSION:-test20261217}
     build:
       context: .
       dockerfile: test/docker_apache/Dockerfile
@@ -146,7 +148,7 @@ services:
         condition: service_healthy
       apache:
         condition: service_healthy
-    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test:${DOCKER_VERSION:-test20251209}
+    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test:${DOCKER_VERSION:-test20261217}
     build:
       context: test/docker_test
     volumes:
@@ -169,7 +171,7 @@ services:
         condition: service_healthy
       apache:
         condition: service_healthy
-    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test:${DOCKER_VERSION:-test20251209}
+    image: ${DOCKER_ARCHIVE:-ghcr.io/rknop}/rkwebutil_test:${DOCKER_VERSION:-test20261217}
     build:
       context: test/docker_test
     volumes:

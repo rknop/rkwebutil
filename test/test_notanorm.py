@@ -189,7 +189,7 @@ def test_to_dict( tables ):
 
 def test_format_values( tables ):
     obj = NTest( name='foo', ival=3, meta={ 'a': 1 } )
-    fv = obj._get_format_values( sqlid=False )
+    fv = obj._get_format_values()
     # None columns with defaults are omitted; None columns without defaults are NULL;
     #   readonly columns are always omitted.
     assert set( fv.keys() ) == { 'name', 'ival', 'val', 'iarr', 'meta' }
@@ -198,10 +198,10 @@ def test_format_values( tables ):
 
     obj.id = 5
     obj.doubled = 6
-    fv = obj._get_format_values( sqlid=False )
+    fv = obj._get_format_values()
     assert 'id' in fv
     assert 'doubled' not in fv
-    assert 'id' not in obj._get_format_values( sqlid=False, nopk=True )
+    assert 'id' not in obj._get_format_values( nopk=True )
 
 
 # ======================================================================

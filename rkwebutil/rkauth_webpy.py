@@ -290,6 +290,7 @@ class HandlerBase:
         if isinstance( rval, tuple ):
             if len(rval) == 2:
                 transdict = {
+                    422: '422 Unprocessable Content',
                     500: '500 Internal Server Error',
                 }
                 if rval[1] not in transdict.keys():
@@ -328,14 +329,14 @@ class GetAuthChallenge(HandlerBase):
             web.ctx.session.authenticated = False
             inputdata = json.loads( web.data().decode(encoding="utf-8") )
             if 'username' not in inputdata:
-                return 'No username sent to server', 500
+                return 'No username sent to server', 422
             if not _validate_username( inputdata['username'] ):
-                return "Invalid username; username may only include A-Z, a-z, 0-9, @, ., _, and -.", 500
+                return "Invalid username; username may only include A-Z, a-z, 0-9, @, ., _, and -.", 422
             user = get_user_by_username( inputdata['username'] )
             if user is None:
-                return f"No such user {inputdata['username']}", 500
+                return f"No such user {inputdata['username']}", 422
             if user.pubkey is None:
-                return f"User {inputdata['username']} does not have a password set yet", 500
+                return f"User {inputdata['username']} does not have a password set yet", 422
 
             tmpuuid = str( uuid.uuid4() )
             pubkey = Crypto.PublicKey.RSA.importKey( user.pubkey )
@@ -356,7 +357,7 @@ class GetAuthChallenge(HandlerBase):
             return retdata
         except Exception as e:
             sys.stderr.write( f'{traceback.format_exc()}\n' )
-            return f"Exception in getchallenge: {str(e)}", 500
+            return f"Exception in getchallenge: {str(e)}", 422
 
 
 class RespondAuthChallenge(HandlerBase):
@@ -369,13 +370,13 @@ class RespondAuthChallenge(HandlerBase):
             if ( ( 'username' not in inputdata ) or
                  ( 'response' not in inputdata ) ):
                 return ( "Login error; username or challenge response missing "
-                         "(you probably can't fix this, contact code maintainer)" ), 500
+                         "(you probably can't fix this, contact code maintainer)" ), 422
             if not _validate_username( inputdata['username'] ):
-                return "Invalid username; username may only include A-Z, a-z, 0-9, @, ., _, and -.", 500
+                return "Invalid username; username may only include A-Z, a-z, 0-9, @, ., _, and -.", 422
             if inputdata['username'] != web.ctx.session.username:
                 return ( f"Username {inputdata['username']} "
                          f"didn't match session username {web.ctx.session.username}; "
-                         f"try logging out and logging back in." ), 500
+                         f"try logging out and logging back in." ), 422
             if web.ctx.session.authuuid != inputdata['response']:
                 return { 'error': 'Authentication failure.' }
             web.ctx.session.authenticated = True
@@ -390,7 +391,7 @@ class RespondAuthChallenge(HandlerBase):
         except Exception as e:
             sys.stderr.write( f'{traceback.format_exc()}\n' )
             # return { 'error': f'Exception in RespondAuthChallenge: {str(e)}' }
-            return f"Exception in RespondAuthChallenge: {str(e)}", 500
+            return f"Exception in RespondAuthChallenge: {str(e)}", 422
 
 
 # ======================================================================
@@ -405,17 +406,17 @@ class GetPasswordResetLink(HandlerBase):
             if 'username' in inputdata:
                 username = inputdata['username']
                 if not _validate_username( username ):
-                    return "Invalid username; username may only include A-Z, a-z, 0-9, @, ., _, and -.", 500
+                    return "Invalid username; username may only include A-Z, a-z, 0-9, @, ., _, and -.", 422
                 them = get_user_by_username( username )
                 if them is None:
-                    return f"No such user {username}", 500
+                    return f"No such user {username}", 422
             elif 'email' in inputdata:
                 email = inputdata['email']
                 them = get_users_by_email( email )
                 if them is None:
-                    return f"email {email} not known", 500
+                    return f"email {email} not known", 422
             else:
-                return "Must include eitehr 'username' or 'email' in POST data", 500
+                return "Must include eitehr 'username' or 'email' in POST data", 422
 
             if not isinstance( them, list ):
                 them = [ them ]
@@ -458,7 +459,7 @@ class GetPasswordResetLink(HandlerBase):
             return { 'status': f'Password reset link(s) sent for {sentto}.' }
         except Exception as e:
             sys.stderr.write( f'{traceback.format_exc()}\n' )
-            return f"Exception in GetPasswordResetLink: {str(e)}", 500
+            return f"Exception in GetPasswordResetLink: {str(e)}", 422
 
 
 # ======================================================================
@@ -521,7 +522,7 @@ class ResetPassword(HandlerBase):
             return response
         except Exception as e:
             sys.stderr.write( f'{traceback.format_exc()}\n' )
-            return f"Exception in resetpassword: {str(e)}", 500
+            return f"Exception in resetpassword: {str(e)}", 422
 
 
 # ======================================================================
@@ -536,11 +537,11 @@ class ChangePassword(HandlerBase):
             inputdata = json.loads( web.data().decode(encoding="utf-8") )
             for key in [ "passwordlinkid", "publickey", "privatekey", "salt", "iv" ]:
                 if key not in inputdata:
-                    return f"Error, call to changepassword without {key}", 500
+                    return f"Error, call to changepassword without {key}", 422
 
             pwlink = get_password_link( inputdata['passwordlinkid'] )
             if pwlink is None:
-                return "Invalid password link {inputdata['passwordlinkid']}", 500
+                return "Invalid password link {inputdata['passwordlinkid']}", 422
 
             with _con_and_cursor() as con_and_cursor:
                 con, cursor = con_and_cursor
@@ -548,7 +549,7 @@ class ChangePassword(HandlerBase):
                                 {'uuid': pwlink.userid} )
                 rows = cursor.fetchall()
                 if len(rows) == 0:
-                    return "Unknown user id {pwlink.userid}; this shouldn't happen", 500
+                    return "Unknown user id {pwlink.userid}; this shouldn't happen", 422
                 user = rows[0]
 
                 cursor.execute( f"UPDATE {RKAuthConfig.authuser_table} SET pubkey=%(pubkey)s,privkey=%(privkey)s "
@@ -566,7 +567,7 @@ class ChangePassword(HandlerBase):
                 return { "status": "Password changed" }
         except Exception as e:
             sys.stderr.write( f'{traceback.format_exc()}\n' )
-            return f"Exception in ChangePassword: {str(e)}", 500
+            return f"Exception in ChangePassword: {str(e)}", 422
 
 
 # ======================================================================

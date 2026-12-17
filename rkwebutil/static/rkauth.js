@@ -165,7 +165,7 @@ rkAuth.prototype.showLoginUI = function() {
     button = rkWebUtil.elemaker( "button", td, { "text": "Log In",
                                                  "click": function() { self.startLogin() } } );
 
-    td = rkWebUtil.elemaker( "td", tr, { "text": "Request Password Reset",
+    td = rkWebUtil.elemaker( "td", tr, { "text": "Request Password Reset", "id": "rkauth_req_password_reset",
                                          "click": function() { self.passwordLinkUI() } } );
     td.classList.add( "link" );
 }

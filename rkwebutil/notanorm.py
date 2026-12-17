@@ -782,7 +782,7 @@ class DBBase:
         return self._get_format_values()
 
 
-    def _get_format_values( self, columns=None, sqlid=True, nopk=False ):
+    def _get_format_values( self, columns=None, nopk=False ):
         """Create a dictionary for use with ** in a sql.SQL(...).format() call.
 
         The columns that are included in the dictionary interacts with default
@@ -813,21 +813,13 @@ class DBBase:
             the list includes any columns that don't actually exist for the
             table, an exception will be raised.
 
-          sqlid : bool, default True
-            If True, then the keys of the returned dictionary are
-            sql.Identifier.  If False, then the keys of the returned
-            dictionary are strings.
-
           nopk : bool, default False
             Do not include primary keys.  Use this if you intend to
             feed the result to an UPDATE.
 
         Returns
         -------
-          dict of { psycopg.sql.Identifier(column_name): value }
-
-          (unless sqlid is False, in which case the keys are just strings
-          of colum_name)
+          dict of { column_name (str): value }
 
         """
 
@@ -852,9 +844,9 @@ class DBBase:
                 # How to know which is the case?  Assume that if the column default is NULL
                 # (or the column has no default) then we're in case (1), otherwise we're in case (2).
                 if not self.tablemeta[col].has_default:
-                    subdict[ sql.Identifier(col) if sqlid else col ] = None
+                    subdict[ col ] = None
             else:
-                subdict[ sql.Identifier(col) if sqlid else col ] = self.tablemeta[ col ].py_to_pg( val )
+                subdict[ col ] = self.tablemeta[ col ].py_to_pg( val )
 
         return subdict
 
@@ -1002,7 +994,7 @@ class DBBase:
             keys, vals = map( list, zip( *(fvals.items()) ) )
             q = sql.SQL( "INSERT INTO {tab}({keys}) VALUES ({vals}) RETURNING *"
                         ).format( tab=self.table_identifier,
-                                  keys=sql.SQL(',').join( keys ),
+                                  keys=sql.SQL(',').join( sql.Identifier(k) for k in keys ),
                                   vals=sql.SQL(',').join( vals ) )
         with PGDB( pgdb ) as con:
             rows, cols = con.execute( q )
@@ -1048,7 +1040,8 @@ class DBBase:
         with PGDB( pgdb ) as pgdb:
             rows, cols = pgdb.execute( sql.SQL( "UPDATE {tab} SET {mess} {where} RETURNING *" )
                                        .format( where=self.pk_where, tab=self.table_identifier,
-                                                mess=sql.SQL(",").join( sql.SQL( "{k}={v}" ).format( k=k, v=v )
+                                                mess=sql.SQL(",").join( sql.SQL( "{k}={v}" )
+                                                                        .format( k=sql.Identifier(k), v=v )
                                                                         for k, v in subs.items() )
                                                ) )
             if len(rows) == 0:
@@ -1152,7 +1145,7 @@ class DBBase:
             #   to assume that things that are None because they
             #   want to use database defaults are going to be
             #   the same in every object.
-            sd0 = data[0]._get_format_values( sqlid=False )
+            sd0 = data[0]._get_format_values()
             columns = list( sd0.keys() )
             values = [ [ cls.tablemeta[c].py_to_pg( getattr(d, c, None) ) for c in columns ] for d in data ]
         else:
@@ -1160,11 +1153,10 @@ class DBBase:
 
         with PGDB( pgdb ) as con:
             con.execute( "DROP TABLE IF EXISTS temp_bulk_upsert" )
-            con.execute( sql.SQL( "CREATE TEMP TABLE temp_bulk_upsert (LIKE {tab})" )
-                         .format( tab=cls.table_identifier ) )
-            with con.cursor.copy( sql.SQL( "COPY temp_bulk_upsert({cols}) FROM STDIN" )
-                                  .format( cols=sql.SQL(",").join( sql.Identifier(c) for c in columns ) )
-                                 ) as copier:
+            cols = sql.SQL(",").join( sql.Identifier(c) for c in columns )
+            con.execute( sql.SQL( "CREATE TEMP TABLE temp_bulk_upsert AS SELECT {cols} FROM {tab} WITH NO DATA" )
+                         .format( tab=cls.table_identifier, cols=cols ) )
+            with con.cursor.copy( sql.SQL( "COPY temp_bulk_upsert({cols}) FROM STDIN" ).format( cols=cols ) ) as copier:
                 for v in values:
                     copier.write_row( v )
 
@@ -1182,8 +1174,7 @@ class DBBase:
                 conflict = sql.SQL( "" )
 
             q = sql.SQL( "INSERT INTO {tab}({cols}) SELECT {cols} FROM temp_bulk_upsert {conflict}"
-                        ).format( tab=cls.table_identifier, conflict=conflict,
-                                  cols=sql.SQL(",").join( sql.Identifier(c) for c in columns ) )
+                        ).format( tab=cls.table_identifier, conflict=conflict, cols=cols )
 
             if nocommit:
                 return q

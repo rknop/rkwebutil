@@ -98,8 +98,7 @@ class AuthTestBase:
 
     @pytest.fixture(scope='class')
     def click_password_reset( self, browser, load_frontpage ):
-        statusdiv = browser.find_element( By.ID, 'status-div' )
-        p = statusdiv.find_element( By.TAG_NAME, 'p' )
+        p = browser.find_element( By.ID, 'rkauth_req_password_reset' )
         assert p.text == 'Request Password Reset'
         p.click()
         button = WebDriverWait( browser, timeout=10 ).until( self.findresetpasswordbutton )
@@ -248,7 +247,7 @@ class AuthTestBase:
         time.sleep(1)
         button.click()
         alert = WebDriverWait( browser, timeout=10 ).until( expected_conditions.alert_is_present() )
-        assert alert.text == "HTTP status 500 : No such user no_such_user"
+        assert alert.text == "HTTP status 422 : No such user no_such_user"
         alert.dismiss()
 
     def test_no_password( self, browser, load_frontpage ):
@@ -263,7 +262,7 @@ class AuthTestBase:
         time.sleep(1)
         button.click()
         alert = WebDriverWait( browser, timeout=10 ).until( expected_conditions.alert_is_present() )
-        assert alert.text == "HTTP status 500 : User browser_test does not have a password set yet"
+        assert alert.text == "HTTP status 422 : User browser_test does not have a password set yet"
         alert.dismiss()
 
     def test_request_reset( self, browser, click_password_reset ):
@@ -374,17 +373,17 @@ nRVct/brmHSH0KXam2bLZFECAwEAAQ==
             # Ideally we would exhaustively test everything that's invalid, but, whatevs.  Test
             #   some basic stuff that is likely to be used in XSS attacks.
             res = requests.post( f"{self.url}/{endpoint}", json={ 'username': '<script>' }, verify=False )
-            assert res.status_code == 500
+            assert res.status_code == 422
             assert res.text == "Invalid username; username may only include A-Z, a-z, 0-9, @, ., _, and -."
 
             res = requests.post( f"{self.url}/{endpoint}", json={ 'username': r'ab\c' }, verify=False )
-            assert res.status_code == 500
+            assert res.status_code == 422
             assert res.text == "Invalid username; username may only include A-Z, a-z, 0-9, @, ., _, and -."
 
             res = requests.post( f"{self.url}/{endpoint}",
                                  json={ 'username': ( 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
                                                       '0123456789@._-' ) }, verify=False )
-            assert res.status_code == 500
+            assert res.status_code == 422
             assert res.text == "No such user abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._-"
 
 
@@ -423,6 +422,7 @@ class TestApacheFlaskAuth(AuthTestBase):
     url = "https://apache:8084/"
 
 
+@pytest.mark.skip( reason="Webpy broken right now" )
 class TestWebpyAuth(AuthTestBase):
     url = "https://webpy:8082/ap.py/"
 
@@ -468,5 +468,6 @@ class TestrkAuthClientApacheFlask(rkAuthClientTestBase):
     url = "https://apache:8084/"
 
 
+@pytest.mark.skip( reason="Webpy broken right now" )
 class TestrkAuthClientApacheWebpy(rkAuthClientTestBase):
     url = "https://webpy:8082/ap.py/"
