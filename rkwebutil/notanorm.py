@@ -972,14 +972,53 @@ class DBBase:
 
     @classmethod
     def getbyattrs( cls, pgdb=None, **attrs ):
-        q = sql.SQL( "SELECT * FROM {tab} WHERE {mess}"
+        """Get the list of objects whose columns match the values in the arguments.
+
+        This will not work for array-typed columns (and is fraught for
+        jsonb-typed columns).  In that case, it's probably better to
+        just write your own query.
+
+        For each keyword argument, the keyword matches a database
+        column.  If the value is a scalar, it means that column must
+        have that value.  If the value is a list (or other sequence), it
+        means that column must have any of the values in the array.
+
+        Returned objects match all columns corresponding to keyword
+        arguments.  (That is: it's an AND between different arguments,
+        but an OR within one argument if the argument value is a list.)
+
+        """
+        if len(attrs) == 0:
+            raise ValueError( "No attributes to search by." )
+
+        attrconds = []
+        for col, val in attrs.items():
+            if isseq(val):
+                if len(val) == 0:
+                    raise ValueError( f"Passed a 0-length list for {col}, don't do that.  If you want it "
+                                      f"to be NULL, pass {col}=None.  If you don't want any results, then "
+                                      f"just don't call this function." )
+                if any( v is None for v in val ):
+                    if all( v is None for v in val ):
+                        cond = sql.SQL( "{col} IS NULL" )
+                    else:
+                        cond = sql.SQL( "({col} in ({vals}) OR {col} IS NULL)" )
+                else:
+                    cond = sql.SQL( "{col} in ({vals})" )
+                cond = cond.format( col=sql.Identifier(col),
+                                    vals=sql.SQL(",").join( [cls.tablemeta[col].py_to_pg(v)
+                                                             for v in val if v is not None ] ) )
+                attrconds.append( cond )
+            else:
+                attrconds.append( sql.SQL( "{col} IS NULL " if val is None else "{col}={val}" )
+                                  .format( col=sql.Identifier(col), val=cls.tablemeta[col].py_to_pg(val) ) )
+
+        q = sql.SQL( "SELECT * FROM {tab} WHERE {conds}"
                     ).format( tab=cls.table_identifier,
-                              mess=sql.SQL( " AND " ).join(
-                                  sql.SQL( "{k} IS NULL" if v is None else "{k}={v}" )
-                                  .format( k=sql.Identifier(k), v=cls.tablemeta[k].py_to_pg(v) )
-                                  for k, v in attrs.items() ) )
-        with PGDB( pgdb, dictcursor=False ) as con:
-            rows, cols = con.execute( q )
+                              conds=sql.SQL( " AND " ).join( attrconds ) )
+
+        with PGDB( pgdb, dictcursor=False ) as pgdb:
+            rows, cols = pgdb.execute( q )
             objs = [ cls( row, cols, _noconvert=False ) for row in rows ]
 
         return objs

@@ -405,6 +405,78 @@ def test_getbyattrs( database, clean ):
 
     assert NTest.getbyattrs( name='nope' ) == []
 
+    # Errors
+    with pytest.raises( ValueError, match="No attributes to search by" ):
+        NTest.getbyattrs()
+    with pytest.raises( ValueError, match="0-length list for ival" ):
+        NTest.getbyattrs( ival=[] )
+
+
+def test_getbyattrs_sequences( database, clean ):
+    _rawinsert( database, "INSERT INTO notanorm_test(name,ival,val) "
+                "VALUES ('a',1,NULL),('b',1,2.5),('c',2,NULL),('d',3,4.5),('e',NULL,NULL)" )
+
+    # A list means an OR on that column; list, tuple, and numpy array should all work
+    for seq in ( [ 1, 3 ], ( 1, 3 ), np.array( [ 1, 3 ] ) ):
+        objs = NTest.getbyattrs( ival=seq )
+        assert { o.name for o in objs } == { 'a', 'b', 'd' }
+
+    # Single-element list
+    objs = NTest.getbyattrs( ival=[ 2 ] )
+    assert [ o.name for o in objs ] == [ 'c' ]
+
+    # Strings in a list are values, not sequences to be iterated over
+    objs = NTest.getbyattrs( name=[ 'a', 'e', 'nope' ] )
+    assert { o.name for o in objs } == { 'a', 'e' }
+
+    # None in a list also matches NULL
+    objs = NTest.getbyattrs( ival=[ 2, None ] )
+    assert { o.name for o in objs } == { 'c', 'e' }
+
+    # A list of only Nones is just IS NULL
+    objs = NTest.getbyattrs( ival=[ None ] )
+    assert [ o.name for o in objs ] == [ 'e' ]
+    objs = NTest.getbyattrs( ival=[ None, None ] )
+    assert [ o.name for o in objs ] == [ 'e' ]
+
+    # No matches
+    assert NTest.getbyattrs( ival=[ 7, 8 ] ) == []
+
+    # AND across arguments, OR within a list argument
+    objs = NTest.getbyattrs( ival=[ 1, 2 ], val=None )
+    assert { o.name for o in objs } == { 'a', 'c' }
+    objs = NTest.getbyattrs( ival=[ 1, 3, None ], val=[ 2.5, None ] )
+    assert { o.name for o in objs } == { 'a', 'b', 'e' }
+    objs = NTest.getbyattrs( name=[ 'a', 'b', 'c' ], ival=1, val=None )
+    assert [ o.name for o in objs ] == [ 'a' ]
+
+    # Returned objects are fully populated
+    objs = NTest.getbyattrs( name=[ 'b' ] )
+    assert len( objs ) == 1
+    assert objs[0].ival == 1
+    assert objs[0].doubled == 2
+    assert objs[0].val == pytest.approx( 2.5 )
+    assert objs[0].count == 42
+
+
+def test_getbyattrs_uuid_list( database, clean ):
+    # Make sure IN works with non-text column types
+    id1 = uuid.uuid4()
+    id2 = uuid.uuid4()
+    id3 = uuid.uuid4()
+    _rawinsert( database, "INSERT INTO notanorm_test2(id,sub,label) "
+                "VALUES (%(id1)s,1,'x'),(%(id1)s,2,'y'),(%(id2)s,1,'z'),(%(id3)s,1,'w')",
+                { 'id1': id1, 'id2': id2, 'id3': id3 } )
+
+    objs = NTest2.getbyattrs( id=[ id1, id2 ] )
+    assert { o.label for o in objs } == { 'x', 'y', 'z' }
+
+    objs = NTest2.getbyattrs( id=[ id1, id3 ], sub=1 )
+    assert { o.label for o in objs } == { 'x', 'w' }
+
+    objs = NTest2.getbyattrs( id=id1, sub=[ 2, 3 ] )
+    assert [ o.label for o in objs ] == [ 'y' ]
+
 
 def test_refresh( database, clean ):
     rows = _rawinsert( database, "INSERT INTO notanorm_test(name,ival) VALUES ('foo',1) RETURNING id" )
